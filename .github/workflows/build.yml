@@ -85,11 +85,13 @@ jobs:
               else:
                   raise SystemExit(f"No feat or fix commits found since {previous_tag}.")
           else:
-              # The first release uses the version already in CMakeLists.txt, and only lists the commit that triggered it,
-              # because the history before it is the mod template's.
+              # The first release uses the version already in CMakeLists.txt, and only lists conventional commits,
+              # because the history before them is the mod template's.
               previous_tag = ""
               major, minor, patch = map(int, version_match.groups()[1:])
-              subjects = [git("log", "-1", "--format=%s")]
+              subjects = [
+                  message for message in git("log", "--format=%s").splitlines() if conventional.match(message)
+              ]
 
           tag = f"v{major}.{minor}.{patch}"
           cmake = project_version.sub(rf"\g<1>{major}.{minor}.{patch}", cmake, count=1)

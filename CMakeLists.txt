@@ -71,6 +71,14 @@ target_link_libraries(NavKitSDKMod
     simdjson::simdjson
 )
 
+# The released SDK's plugin interface uses ImPlot, so link it when the SDK package has it. A local SDK build has none.
+get_target_property(ZHMMODSDK_LINK_DIRS ZHMModSDK INTERFACE_LINK_DIRECTORIES)
+find_library(ZHMMODSDK_IMPLOT_LIB NAMES implot PATHS ${ZHMMODSDK_LINK_DIRS} NO_DEFAULT_PATH)
+
+if (ZHMMODSDK_IMPLOT_LIB)
+    target_link_libraries(NavKitSDKMod "${ZHMMODSDK_IMPLOT_LIB}")
+endif ()
+
 install(TARGETS NavKitSDKMod
     RUNTIME DESTINATION bin
 )

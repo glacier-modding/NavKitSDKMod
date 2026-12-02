@@ -1,8 +1,10 @@
 #include "ResourceLib.h"
 
-#include <Windows.h>
-
 #include <Logging.h>
+
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <Windows.h>
 
 namespace {
     using GameStructToJsonFn = JsonString* (*)(const char*, const void*, size_t);
