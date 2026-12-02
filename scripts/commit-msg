@@ -1,0 +1,21 @@
+#!/bin/bash
+
+# Checks that the commit message starts with a conventional commit subject, such as "feat: Add X" or "fix: Y".
+# The release workflow uses feat, fix and breaking (!) subjects to choose the next version.
+
+SUBJECT=$(head -n 1 "$1")
+
+# Git writes these subjects itself.
+if echo "$SUBJECT" | grep -Eq '^(Merge|Revert|fixup!|squash!|amend!) '; then
+    exit 0
+fi
+
+if echo "$SUBJECT" | grep -Eq '^(feat|fix|chore|docs|style|refactor|perf|test|build|ci|revert)(\([^)]+\))?!?: .+'; then
+    exit 0
+fi
+
+echo "Error: the commit subject is not a conventional commit:"
+echo "  $SUBJECT"
+echo "Start it with a type, such as \"feat: Add X\", \"fix: Y\" or \"chore: Z\"."
+echo "Use \"feat!:\" for a change that breaks NavKit's use of the mod."
+exit 1

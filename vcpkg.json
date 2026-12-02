@@ -2,6 +2,15 @@
     "name": "navkitsdkmod",
     "version": "1.0.0",
     "dependencies": [
-        "directx-headers"
+        "directx-headers",
+        "zlib",
+        "libuv",
+        {
+            "name": "usockets",
+            "default-features": false,
+            "features": []
+        },
+        "uwebsockets",
+        "simdjson"
     ]
 }
