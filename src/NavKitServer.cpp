@@ -1075,20 +1075,184 @@ namespace {
 
         return s_Data ? *s_Data : p_Default;
     }
+
+    bool HasProperty(const ZEntityRef p_Entity, const std::string_view p_Name) {
+        // Read as bool, as ZVariant needs a type the game has registered; the property's own type replaces that.
+        return !p_Entity.GetProperty<bool>(ZString(p_Name)).IsEmpty();
+    }
+
+    // The blueprint factory that built the entity's sub-entities. Only the root of what was loaded on its own, such as a
+    // brick, holds it itself; an instance of a template inside one is found in the factory of the entity that owns it,
+    // as the entity tree does.
+    ZEntityBlueprintFactoryBase* FindBlueprintFactory(const ZEntityRef p_Entity, const int p_Depth = 0) {
+        if (!p_Entity) {
+            return nullptr;
+        }
+
+        if (const auto s_Factory = p_Entity.GetBlueprintFactory()) {
+            return s_Factory;
+        }
+
+        if (p_Depth >= 8) {
+            return nullptr;
+        }
+
+        // The entities whose factory may have built this one: its owner first, then, for the entity asked about only,
+        // its logical parents and their owners.
+        std::vector<ZEntityRef> s_Candidates;
+        s_Candidates.push_back(p_Entity.GetOwningEntity());
+
+        ZEntityRef s_Parent = p_Depth == 0 ? p_Entity.GetLogicalParent() : ZEntityRef();
+
+        for (int i = 0; i < 16 && s_Parent; ++i, s_Parent = s_Parent.GetLogicalParent()) {
+            s_Candidates.push_back(s_Parent.GetOwningEntity());
+            s_Candidates.push_back(s_Parent);
+        }
+
+        for (const ZEntityRef& s_Candidate : s_Candidates) {
+            if (!s_Candidate || s_Candidate == p_Entity) {
+                continue;
+            }
+
+            const auto s_CandidateFactory = FindBlueprintFactory(s_Candidate, p_Depth + 1);
+
+            if (!s_CandidateFactory) {
+                continue;
+            }
+
+            for (int i = 0; i < s_CandidateFactory->GetSubEntitiesCount(); ++i) {
+                if (ZEntityRef(s_CandidateFactory->GetSubEntity(s_Candidate.m_pObj, i)) == p_Entity) {
+                    return s_CandidateFactory->GetSubEntityBlueprint(i);
+                }
+            }
+        }
+
+        return nullptr;
+    }
+
+    // The entity that has the property: the entity itself, or, when it is an instance of a template whose root only
+    // aliases some of the properties (as the game's scatter_foliage.template materials are), the first entity in that
+    // template that has it.
+    ZEntityRef FindEntityWithProperty(const ZEntityRef p_Entity, const std::string_view p_Name) {
+        if (!p_Entity || HasProperty(p_Entity, p_Name)) {
+            return p_Entity;
+        }
+
+        std::queue<std::pair<ZEntityBlueprintFactoryBase*, ZEntityRef>> s_Roots;
+
+        if (const auto s_Factory = FindBlueprintFactory(p_Entity)) {
+            s_Roots.emplace(s_Factory, p_Entity);
+        }
+
+        // Templates in templates, a few deep at most.
+        for (int s_Depth = 0; s_Depth < 4 && !s_Roots.empty(); ++s_Depth) {
+            std::queue<std::pair<ZEntityBlueprintFactoryBase*, ZEntityRef>> s_Next;
+
+            while (!s_Roots.empty()) {
+                const auto [s_Factory, s_Root] = s_Roots.front();
+                s_Roots.pop();
+
+                for (int i = 0; i < s_Factory->GetSubEntitiesCount(); ++i) {
+                    const ZEntityRef s_SubEntity = s_Factory->GetSubEntity(s_Root.m_pObj, i);
+
+                    // The template's own root is the instance itself.
+                    if (!s_SubEntity.GetEntity() || s_SubEntity == s_Root) {
+                        continue;
+                    }
+
+                    if (HasProperty(s_SubEntity, p_Name)) {
+                        return s_SubEntity;
+                    }
+
+                    const auto s_SubFactory = s_Factory->GetSubEntityBlueprint(i);
+
+                    if (s_SubFactory && s_SubFactory->GetSubEntitiesCount() > 0) {
+                        s_Next.emplace(s_SubFactory, s_SubEntity);
+                    }
+                }
+            }
+
+            s_Roots = std::move(s_Next);
+        }
+
+        Logger::Warn(
+            "[NavKitSDKMod] NavKit export: found no {} on '{}' or in its template{}.", p_Name,
+            Plugin()->GetEntityName(p_Entity), FindBlueprintFactory(p_Entity) ? "" : " (its blueprint was not found)"
+        );
+        return p_Entity;
+    }
+}
+
+namespace {
+    // Whether the entity is in the instance: the instance's root is its logical parent or owner, or theirs.
+    bool IsInInstance(const ZEntityRef p_Entity, const ZEntityRef p_Instance) {
+        ZEntityRef s_Entity = p_Entity;
+
+        for (int i = 0; i < 8 && s_Entity; ++i) {
+            if (s_Entity.GetOwningEntity() == p_Instance || s_Entity.GetLogicalParent() == p_Instance) {
+                return true;
+            }
+
+            s_Entity = s_Entity.GetLogicalParent();
+        }
+
+        return false;
+    }
+
+    // The entity with the property that a template reference stands for, and how it was found.
+    std::pair<ZEntityRef, const char*> ResolveTemplateReference(
+        const ZEntityRef p_Ref, const std::string_view p_Name, const std::vector<ZEntityRef>& p_SceneEntities
+    ) {
+        // The scene's entities of the type the reference should be: the reference is one of them, or, when it is an
+        // instance of a template such as the game's scatter_foliage.template materials, one of them is inside it. The
+        // instance's root may list the property without its value, so the type decides, not the property.
+        if (std::ranges::contains(p_SceneEntities, p_Ref)) {
+            return {p_Ref, "direct"};
+        }
+
+        for (const ZEntityRef& s_Entity : p_SceneEntities) {
+            if (s_Entity && IsInInstance(s_Entity, p_Ref)) {
+                return {s_Entity, "template"};
+            }
+        }
+
+        const ZEntityRef s_Found = FindEntityWithProperty(p_Ref, p_Name);
+
+        return {s_Found, s_Found != p_Ref ? "factory" : HasProperty(p_Ref, p_Name) ? "direct" : "notFound"};
+    }
+
+    std::vector<ZEntityRef> SceneEntitiesOfType(const std::string& p_Type) {
+        std::vector<ZEntityRef> s_Entities;
+
+        for (const auto& s_Entity : Plugin()->FindEntitiesByType(p_Type, "") | std::views::elements<2>) {
+            s_Entities.push_back(s_Entity);
+        }
+
+        return s_Entities;
+    }
 }
 
 // The scatter materials of a ZScatterContainerEntity: how the meshes they scatter are spread, turned and sized.
-void NavKitServer::WriteScatterMaterials(std::ostream& p_Stream, ZEntityRef p_Container) {
+void NavKitServer::WriteScatterMaterials(
+    std::ostream& p_Stream, ZEntityRef p_Container, const std::vector<ZEntityRef>& p_SceneMaterials,
+    const std::vector<ZEntityRef>& p_ScenePrimitives
+) {
     p_Stream << "," << write_json("materials") << ":[";
     bool s_First = true;
 
-    for (const auto& s_Material : ReadEntityRefArrayProperty(p_Container, "Materials")) {
-        if (!s_Material) {
+    for (const auto& s_MaterialRef : ReadEntityRefArrayProperty(p_Container, "Materials")) {
+        if (!s_MaterialRef) {
             continue;
         }
 
+        // The ZScatterMaterialEntity: an instance's aliased properties, such as its density, reach it too.
+        const auto [s_Material, s_Source] =
+            ResolveTemplateReference(s_MaterialRef, "m_MaterialPrimitives", p_SceneMaterials);
+
         p_Stream << (s_First ? "{" : ",{");
         s_First = false;
+        // How the material was found, to tell why a material has no meshes.
+        p_Stream << write_json("source") << ":" << write_json(std::string(s_Source)) << ",";
         p_Stream << write_json("density") << ":" << write_json(ReadProperty<float32>(s_Material, "m_fDensity", 0.f));
         p_Stream << "," << write_json("cutoffDistance") << ":"
             << write_json(ReadProperty<float32>(s_Material, "m_fCutoffDistance", 0.f));
@@ -1103,7 +1267,9 @@ void NavKitServer::WriteScatterMaterials(std::ostream& p_Stream, ZEntityRef p_Co
         p_Stream << "," << write_json("primitives") << ":[";
         bool s_FirstPrimitive = true;
 
-        for (const auto& s_Primitive : ReadEntityRefArrayProperty(s_Material, "m_MaterialPrimitives")) {
+        for (const auto& s_PrimitiveRef : ReadEntityRefArrayProperty(s_Material, "m_MaterialPrimitives")) {
+            const ZEntityRef s_Primitive =
+                ResolveTemplateReference(s_PrimitiveRef, "Primitive", p_ScenePrimitives).first;
             const auto s_Prim = s_Primitive ? ReadResourceHash(s_Primitive, "Primitive") : std::string();
 
             if (s_Prim.empty()) {
@@ -1138,6 +1304,13 @@ void NavKitServer::WriteScatterMaterials(std::ostream& p_Stream, ZEntityRef p_Co
 std::vector<std::string> NavKitServer::WriteScattersJson(const SceneEntities& p_ScatterEntities) {
     std::vector<std::string> s_Scatters;
 
+    if (p_ScatterEntities.empty()) {
+        return s_Scatters;
+    }
+
+    const auto s_SceneMaterials = SceneEntitiesOfType("ZScatterMaterialEntity");
+    const auto s_ScenePrimitives = SceneEntitiesOfType("ZScatterMaterialPrimitiveEntity");
+
     for (const auto& s_Entity : p_ScatterEntities | std::views::elements<2>) {
         std::ostringstream s_Stream;
         s_Stream << "{";
@@ -1159,7 +1332,7 @@ std::vector<std::string> NavKitServer::WriteScattersJson(const SceneEntities& p_
                 << ":" << write_json(Plugin()->GetEntityName(s_Owner, false)) << "}";
         }
 
-        WriteScatterMaterials(s_Stream, s_Entity);
+        WriteScatterMaterials(s_Stream, s_Entity, s_SceneMaterials, s_ScenePrimitives);
         s_Stream << "}";
         s_Scatters.push_back(s_Stream.str());
     }
