@@ -759,9 +759,15 @@ void NavKitServer::WriteEntityIdentity(std::ostream& p_Stream, ZEntityRef p_Enti
 
 namespace {
     // GetProperty<T>().Get() null-derefs unless T is the exact type, so reads check As<T>() or read entity refs raw.
+    // The type of a value, or null when it has none, as a value read with a type the game doesn't know does.
+    const IType* TypeInfoOf(const ZObjectRef& p_Value) {
+        const STypeID* s_Type = p_Value.GetTypeID();
+        return s_Type ? s_Type->GetTypeInfo() : nullptr;
+    }
+
     bool IsEntityRefType(const STypeID* p_Type) {
-        const auto* s_TypeInfo = p_Type->GetTypeInfo();
-        return s_TypeInfo->IsEntity() && s_TypeInfo->m_nTypeSize == sizeof(TEntityRef<ZSpatialEntity>);
+        const auto* s_TypeInfo = p_Type ? p_Type->GetTypeInfo() : nullptr;
+        return s_TypeInfo && s_TypeInfo->IsEntity() && s_TypeInfo->m_nTypeSize == sizeof(TEntityRef<ZSpatialEntity>);
     }
 
     template <typename T, typename F>
@@ -773,9 +779,11 @@ namespace {
             return;
         }
 
+        const IType* s_Type = TypeInfoOf(s_Value);
         Logger::Warn(
             "[NavKitSDKMod] NavKit export: '{}'.{} is {}, expected {}.",
-            Plugin()->GetEntityName(p_Entity), p_Name, s_Value.GetTypeID()->GetTypeInfo()->pszTypeName, ZHMTypeName<T>
+            Plugin()->GetEntityName(p_Entity), p_Name,
+            s_Type && s_Type->pszTypeName ? s_Type->pszTypeName : "of no known type", ZHMTypeName<T>
         );
         p_Stream << "null";
     }
@@ -796,14 +804,16 @@ namespace {
     }
 
     std::vector<ZEntityRef> ReadEntityRefArrayProperty(ZEntityRef p_Entity, const ZString& p_Name) {
-        const auto s_Value = p_Entity.GetProperty<TArray<TEntityRef<ZSpatialEntity>>>(p_Name);
+        // Reading it as bool, as ZVariant needs a type the game has registered; the property's own type replaces that.
+        const auto s_Value = p_Entity.GetProperty<bool>(p_Name);
         std::vector<ZEntityRef> s_Refs;
+        const IType* s_Type = TypeInfoOf(s_Value);
 
-        if (s_Value.IsEmpty() || !s_Value.GetTypeID()->GetTypeInfo()->IsArray()) {
+        if (s_Value.IsEmpty() || !s_Type || !s_Type->IsArray()) {
             return s_Refs;
         }
 
-        const auto* s_ArrayType = reinterpret_cast<const IArrayType*>(s_Value.GetTypeID()->GetTypeInfo());
+        const auto* s_ArrayType = reinterpret_cast<const IArrayType*>(s_Type);
 
         if (!IsEntityRefType(s_ArrayType->containerType.elementType)) {
             return s_Refs;
@@ -1038,7 +1048,7 @@ namespace {
     std::string ReadResourceHash(const ZEntityRef p_Entity, const std::string_view p_Name) {
         const auto s_Value = p_Entity.GetProperty<ZResourcePtr>(ZString(p_Name));
 
-        if (s_Value.IsEmpty() || !s_Value.GetTypeID()->GetTypeInfo()->IsResource()) {
+        if (const IType* s_Type = TypeInfoOf(s_Value); s_Value.IsEmpty() || !s_Type || !s_Type->IsResource()) {
             return {};
         }
 
@@ -1190,7 +1200,7 @@ std::vector<std::string> NavKitServer::WriteVoxelSpacesJson(const SceneEntities&
         const auto s_BakeOptions = s_Entity.GetProperty<bool>("m_sBakeOptions");
 
         if (!s_BakeOptions.IsEmpty()) {
-            const auto* s_Type = s_BakeOptions.GetTypeID()->GetTypeInfo();
+            const auto* s_Type = TypeInfoOf(s_BakeOptions);
 
             if (s_Type && s_Type->pszTypeName && std::string_view(s_Type->pszTypeName) == "SVoxelSpaceBakeOptions" &&
                 s_Type->m_nTypeSize == sizeof(VoxelSpaceBakeOptions)) {
@@ -1482,12 +1492,15 @@ void NavKitServer::WriteMapSpaceBounds(std::ostream& p_Stream, ZEntityRef p_Conf
         // Reading it as bool, as ZVariant needs a type the game has registered; the property's own type replaces that.
         const auto s_Property = s_Marker.GetProperty<bool>("m_aData");
 
-        if (s_Property.IsEmpty() || !s_Property.GetTypeID()->GetTypeInfo()->IsArray()) {
+        const IType* s_PropertyType = TypeInfoOf(s_Property);
+
+        if (s_Property.IsEmpty() || !s_PropertyType || !s_PropertyType->IsArray()) {
             continue;
         }
 
-        const auto* s_ArrayType = reinterpret_cast<const IArrayType*>(s_Property.GetTypeID()->GetTypeInfo());
-        const auto* s_ElementType = s_ArrayType->containerType.elementType->GetTypeInfo();
+        const auto* s_ArrayType = reinterpret_cast<const IArrayType*>(s_PropertyType);
+        const STypeID* s_ElementTypeId = s_ArrayType->containerType.elementType;
+        const auto* s_ElementType = s_ElementTypeId ? s_ElementTypeId->GetTypeInfo() : nullptr;
 
         if (!s_ElementType || !s_ElementType->pszTypeName ||
             std::string_view(s_ElementType->pszTypeName) != "SMapMarkerData" ||
