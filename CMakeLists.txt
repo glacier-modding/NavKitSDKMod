@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 
 # The release workflow updates this version from the conventional commits since the last release.
-project(NavKitSDKMod VERSION 1.0.1 LANGUAGES CXX)
+project(NavKitSDKMod VERSION 1.1.0 LANGUAGES CXX)
 
 # Find latest version at https://github.com/OrfeasZ/ZHMModSDK/releases
 # Set ZHMMODSDK_DIR variable to a local directory to use a local copy of the ZHMModSDK.
