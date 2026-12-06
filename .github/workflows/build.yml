@@ -177,14 +177,6 @@ jobs:
         with:
           submodules: recursive
 
-      # No HitmanAbsolutionSDK release has its development package yet, so it comes from the SDK's CI build of
-      # pavledev/HitmanAbsolutionSDK@09cef70. CI artifacts expire, so set HMASDK_VER in CMakeLists.txt instead once a
-      # release has DevPkg-HitmanAbsolutionSDK.zip.
-      - name: Download Hitman Absolution SDK development package
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run download 35920602133 --repo pavledev/HitmanAbsolutionSDK --name DevPkg-HitmanAbsolutionSDK --dir _hmasdk
-
       - name: Setup VS environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -216,7 +208,7 @@ jobs:
 
       - name: Build and install Hitman Absolution release
         run: |
-          cmake --preset x86-Release-Absolution -DHMASDK_DIR="$PWD/_hmasdk" .
+          cmake --preset x86-Release-Absolution .
           cmake --build _build/x86-Release-Absolution --parallel
           cmake --install _build/x86-Release-Absolution
 
@@ -280,14 +272,6 @@ jobs:
           ref: ${{ needs.create_versioned_release.outputs.sha }}
           submodules: recursive
 
-      # No HitmanAbsolutionSDK release has its development package yet, so it comes from the SDK's CI build of
-      # pavledev/HitmanAbsolutionSDK@09cef70. CI artifacts expire, so set HMASDK_VER in CMakeLists.txt instead once a
-      # release has DevPkg-HitmanAbsolutionSDK.zip.
-      - name: Download Hitman Absolution SDK development package
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run download 35920602133 --repo pavledev/HitmanAbsolutionSDK --name DevPkg-HitmanAbsolutionSDK --dir _hmasdk
-
       - name: Setup VS environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -319,7 +303,7 @@ jobs:
 
       - name: Build and install Hitman Absolution release
         run: |
-          cmake --preset x86-Release-Absolution -DHMASDK_DIR="$PWD/_hmasdk" .
+          cmake --preset x86-Release-Absolution .
           cmake --build _build/x86-Release-Absolution --parallel
           cmake --install _build/x86-Release-Absolution
 

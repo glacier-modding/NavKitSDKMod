@@ -66,7 +66,7 @@ The `NAVKIT_GAME` CMake option picks the game: `HM3` (the default), `KNT` or `HM
 |------|---------|-----|
 | HITMAN 3 | `x64-Debug`, `x64-Release` | Downloaded by CMake. |
 | 007 First Light | `x64-Debug-FirstLight`, `x64-Release-FirstLight` | Only its headers are used. CMake downloads [ZKntSDK](https://github.com/OrfeasZ/ZKntSDK) at the commit `ZKNTSDK_COMMIT` in `CMakeLists.txt`. Set `ZKNTSDK_DIR` to use a local checkout instead. |
-| Hitman: Absolution | `x86-Debug-Absolution`, `x86-Release-Absolution` | Builds against the SDK's development package, `DevPkg-HitmanAbsolutionSDK`, with its headers and import library. Set `HMASDK_VER` to a [HitmanAbsolutionSDK](https://github.com/pavledev/HitmanAbsolutionSDK) release that has `DevPkg-HitmanAbsolutionSDK.zip` for CMake to download it, or set `HMASDK_DIR` to an extracted copy, such as the `DevPkg-HitmanAbsolutionSDK` artifact of the SDK's CI. No release has one yet. |
+| Hitman: Absolution | `x86-Debug-Absolution`, `x86-Release-Absolution` | Builds against the SDK's development package, `DevPkg-HitmanAbsolutionSDK`, with its headers and import library. CMake downloads it from the [HitmanAbsolutionSDK](https://github.com/pavledev/HitmanAbsolutionSDK) release `HMASDK_VER` names in `CMakeLists.txt`. To build against a local copy instead, set `HMASDK_DIR` to an extracted `DevPkg-HitmanAbsolutionSDK`. |
 
 Hitman: Absolution is 32-bit, so build its presets from an x86 Visual Studio developer prompt. Set `GAME_INSTALL_PATH` to the game's folder to install the mod to its `mods` folder.
 

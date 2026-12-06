@@ -86,10 +86,9 @@ elseif (NAVKIT_GAME STREQUAL "KNT")
     include(cmake/setup-zkntsdk.cmake)
     set(NAVKITSDKMOD_SDK_TARGET NavKitZKntSdk)
 else ()
-    # Set HMASDK_VER to a release of https://github.com/pavledev/HitmanAbsolutionSDK that has DevPkg-HitmanAbsolutionSDK.zip,
-    # or HMASDK_DIR variable to a local directory with an extracted DevPkg-HitmanAbsolutionSDK. No release has one yet, so
-    # the CI uses the package from the SDK's CI build.
-    set(HMASDK_VER "" CACHE STRING "The HitmanAbsolutionSDK release to download DevPkg-HitmanAbsolutionSDK.zip from.")
+    # Find latest version at https://github.com/pavledev/HitmanAbsolutionSDK/releases (one with DevPkg-HitmanAbsolutionSDK.zip)
+    # Set HMASDK_DIR variable to a local directory with an extracted DevPkg-HitmanAbsolutionSDK to use a local copy.
+    set(HMASDK_VER "v2.0.0")
     include(cmake/setup-hmasdk.cmake)
     set(NAVKITSDKMOD_SDK_TARGET NavKitHitmanAbsolutionSDK)
 endif ()
