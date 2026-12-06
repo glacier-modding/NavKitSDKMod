@@ -16,7 +16,7 @@ elseif (NAVKIT_GAME STREQUAL "HMA")
 endif ()
 
 # The release workflow updates this version from the conventional commits since the last release.
-project(NavKitSDKMod VERSION 1.2.0 LANGUAGES CXX)
+project(NavKitSDKMod VERSION 1.2.1 LANGUAGES CXX)
 
 # Set C++ standard to C++23.
 set(CMAKE_CXX_STANDARD 23)
