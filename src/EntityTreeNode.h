@@ -4,8 +4,7 @@
 #include <memory>
 #include <string>
 
-#include <Glacier/ZResourceID.h>
-#include <Glacier/ZEntity.h>
+#include "Game.h"
 
 #include "EntityNameCompare.h"
 

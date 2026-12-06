@@ -10,17 +10,15 @@
 #include <unordered_map>
 #include <vector>
 
-#include <IPluginInterface.h>
-
-#include <Glacier/ZEntity.h>
-#include <Glacier/ZMath.h>
-#include <Glacier/ZScene.h>
+#include "Game.h"
 
 #include "EntityTreeNode.h"
+#include "NavKitGame.h"
 #include "NavKitScene.h"
 #include "NavKitServer.h"
 
-class NavKitSDKMod : public IPluginInterface {
+// The mod for HITMAN 3 and 007 First Light.
+class NavKitSDKMod : public NavKitPluginBase, public INavKitGame {
 public:
     using SceneEntities = std::vector<std::tuple<std::vector<std::string>, Quat, ZEntityRef>>;
     using MeshBatchCallback = std::function<void(
@@ -36,13 +34,17 @@ public:
     void Init() override;
     void OnEngineInitialized() override;
 
-    // Runs the task on the game's update thread, where the scene can be read.
-    void QueueTask(std::function<void()> p_Task);
+    // INavKitGame
+    void QueueTask(std::function<void()> p_Task) override;
+    // Builds the entity tree. Runs on the update thread.
+    void RebuildEntityTree() override;
+    void SendNavKitScene(bool p_OnlyCollidableMeshes, const SendFn& p_Send) override;
+    std::string GetHitmanEntityJson() override;
 
-    // Entity tree. RebuildEntityTree runs on the update thread.
-    void RebuildEntityTree();
     bool HasEntityTree();
     std::string GetEntityName(ZEntityRef p_Entity, bool p_WithID = true);
+    // The blueprint factory that built the sub-entities of the entity, when it is the root of a template or a brick.
+    ZEntityBlueprintFactoryBase* GetBlueprintFactory(ZEntityRef p_Entity) const;
 
     // Scene export. These run on the update thread, after the entity tree has been built.
     void FindNavKitSceneMeshes(bool p_OnlyCollidableMeshes, const MeshBatchCallback& p_SendMeshBatch);
@@ -53,11 +55,14 @@ private:
     void OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent);
     void ProcessTasks();
 
+    // The root entities of the scene's bricks, with the blueprint factories that built their entities.
+    std::vector<std::pair<ZEntityRef, ZEntityBlueprintFactoryBase*>> GetBrickEntities() const;
     void BuildEntityTree(
         std::unordered_map<ZEntityRef, std::shared_ptr<EntityTreeNode>>& p_NodeMap,
+        std::unordered_map<ZEntityRef, ZEntityBlueprintFactoryBase*>& p_FactoryMap,
         const std::shared_ptr<EntityTreeNode>& p_SceneNode,
         const std::shared_ptr<EntityTreeNode>& p_UnparentedNode,
-        const std::vector<ZEntityRef>& p_Entities
+        const std::vector<std::pair<ZEntityRef, ZEntityBlueprintFactoryBase*>>& p_Entities
     );
     bool IsUnparentedEntitiesNode(const std::shared_ptr<EntityTreeNode>& p_Node) const;
 
@@ -84,7 +89,11 @@ private:
         bool p_OnlyCollidableMeshes
     );
 
+#if defined(NAVKIT_GAME_HM3)
     DECLARE_PLUGIN_DETOUR(NavKitSDKMod, bool, OnLoadScene, ZEntitySceneContext* th, SSceneInitParameters& p_Parameters);
+#else
+    DECLARE_PLUGIN_DETOUR(NavKitSDKMod, void, OnCreateScene, ZEntitySceneContext* th);
+#endif
     DECLARE_PLUGIN_DETOUR(NavKitSDKMod, void, OnClearScene, ZEntitySceneContext* th, bool p_FullyUnloadScene);
 
 private:
@@ -95,9 +104,14 @@ private:
     std::shared_ptr<EntityTreeNode> m_EntityTree;
     std::shared_ptr<EntityTreeNode> m_UnparentedEntitiesNode;
     std::unordered_map<ZEntityRef, std::shared_ptr<EntityTreeNode>> m_EntityTreeMap;
+    std::unordered_map<ZEntityRef, ZEntityBlueprintFactoryBase*> m_BlueprintFactoryMap;
 
     // Declared last, so it shuts down before the tree and the task queue that its requests use.
     NavKitServer m_Server;
 };
 
+#if defined(NAVKIT_GAME_HM3)
 DECLARE_ZHM_PLUGIN(NavKitSDKMod)
+#else
+DECLARE_ZKNT_PLUGIN(NavKitSDKMod)
+#endif

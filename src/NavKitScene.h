@@ -3,8 +3,7 @@
 #include <utility>
 #include <vector>
 
-#include <Glacier/ZEntity.h>
-#include <Glacier/ZMath.h>
+#include "Game.h"
 
 struct NavKitMatiTextures {
     std::string m_DiffuseTextureHash;

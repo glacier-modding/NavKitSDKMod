@@ -7,19 +7,6 @@
 #include <queue>
 #include <ranges>
 
-#include <Logging.h>
-#include <Globals.h>
-#include <Functions.h>
-
-#include <Glacier/EntityFactory.h>
-#include <Glacier/ZSpatialEntity.h>
-#include <Glacier/ZPhysics.h>
-#include <Glacier/ZModule.h>
-#include <Glacier/ZResource.h>
-#include <Glacier/ZGeomEntity.h>
-#include <Glacier/ZRender.h>
-#include <Glacier/ZRoom.h>
-
 #include "ResourceLib.h"
 
 namespace {
@@ -30,7 +17,7 @@ namespace {
         const auto s_PropertyAddress = reinterpret_cast<uintptr_t>(p_Entity.m_pObj) + p_Property->m_nPropertyOffset;
         const auto* s_TypeInfo = s_PropertyInfo->m_propertyInfo.m_Type->GetTypeInfo();
 
-        auto* s_Data = (*Globals::MemoryManager)->m_pNormalAllocator->AllocateAligned(
+        auto* s_Data = (*NK_GLOBALS()->MemoryManager)->m_pNormalAllocator->AllocateAligned(
             s_TypeInfo->m_nTypeSize, s_TypeInfo->m_nTypeAlignment
         );
 
@@ -46,7 +33,7 @@ namespace {
         std::optional<T> s_Value = *static_cast<T*>(s_Data);
 
         s_TypeInfo->m_pTypeFunctions->destruct(s_Data);
-        (*Globals::MemoryManager)->m_pNormalAllocator->Free(s_Data);
+        (*NK_GLOBALS()->MemoryManager)->m_pNormalAllocator->Free(s_Data);
 
         return s_Value;
     }
@@ -70,14 +57,14 @@ std::string NavKitSDKMod::GetCollisionHash(ZEntityRef p_SelectedEntity) {
                 s_PropertyInfo->m_nPropertyID != s_Property->m_nPropertyID) {
                 // Some properties don't have a name for some reason. Try to find using RL.
                 if (const auto [s_data, s_size] =
-                    HM3_GetPropertyName(s_Property->m_nPropertyID); s_size > 0) {
+                    RL_GetPropertyName(s_Property->m_nPropertyID); s_size > 0) {
                     if (const auto s_COLLISION_RESOURCE_ID_PROPERTY_NAME = "m_CollisionResourceID"; std::string(
                         s_data, s_size
                     ) != s_COLLISION_RESOURCE_ID_PROPERTY_NAME) {
                         continue;
                     }
                     // Get the value of the property.
-                    auto* s_Data = (*Globals::MemoryManager)->m_pNormalAllocator->AllocateAligned(
+                    auto* s_Data = (*NK_GLOBALS()->MemoryManager)->m_pNormalAllocator->AllocateAligned(
                         s_TypeSize, s_TypeAlignment
                     );
 
@@ -97,7 +84,7 @@ std::string NavKitSDKMod::GetCollisionHash(ZEntityRef p_SelectedEntity) {
                     const auto* s_Resource = static_cast<ZResourcePtr*>(s_Data);
                     std::string s_ResourceName = "null";
 
-                    if (s_Resource && s_Resource->m_nResourceIndex.val >= 0) {
+                    if (s_Resource && NK_RESOURCE_INDEX(*s_Resource).val >= 0) {
                         s_ResourceName = fmt::format(
                             "{:08X}{:08X}", s_Resource->GetResourceInfo().rid.m_IDHigh,
                             s_Resource->GetResourceInfo().rid.m_IDLow
@@ -105,7 +92,7 @@ std::string NavKitSDKMod::GetCollisionHash(ZEntityRef p_SelectedEntity) {
                     }
 
                     s_PropertyInfo->m_propertyInfo.m_Type->GetTypeInfo()->m_pTypeFunctions->destruct(s_Data);
-                    (*Globals::MemoryManager)->m_pNormalAllocator->Free(s_Data);
+                    (*NK_GLOBALS()->MemoryManager)->m_pNormalAllocator->Free(s_Data);
 
                     if (std::strcmp(s_ResourceName.c_str(), "") != 0 && s_ResourceName.c_str() != nullptr &&
                         std::strcmp(s_ResourceName.c_str(), "null") != 0) {
@@ -131,7 +118,7 @@ Quat NavKitSDKMod::GetQuatFromProperty(ZEntityRef p_Entity) {
             // Some properties don't have a name for some reason. Try to find using RL.
 
             if (const auto [s_data, s_size] =
-                HM3_GetPropertyName(s_Property->m_nPropertyID); s_size > 0) {
+                RL_GetPropertyName(s_Property->m_nPropertyID); s_size > 0) {
                 if (auto s_PropertyNameView = std::string_view(s_data, s_size);
                     s_PropertyNameView == s_TransformPropertyName) {
                     if (auto s_Data43 = ReadPropertyValue<SMatrix43>(p_Entity, s_Property)) {
@@ -236,12 +223,28 @@ namespace {
     bool IsBackdrop(const ZEntityRef p_Entity) {
         auto* s_Spatial = p_Entity.QueryInterface<ZSpatialEntity>();
 
+#if defined(NAVKIT_GAME_HM3)
         if (!s_Spatial || !s_Spatial->m_bVisible || s_Spatial->m_bParentHidden) {
             return false;
         }
 
         float4 s_Min, s_Max;
         s_Spatial->CalculateBounds(s_Min, s_Max, 1, 0);
+#else
+        // First Light's SDK does not map the visibility flags of ZSpatialEntity, so it is read from the property.
+        if (!s_Spatial) {
+            return false;
+        }
+
+        if (const auto s_Visible = p_Entity.GetProperty<bool>("m_bVisible"); !s_Visible.IsEmpty()) {
+            if (const bool* s_IsVisible = s_Visible.As<bool>(); s_IsVisible && !*s_IsVisible) {
+                return false;
+            }
+        }
+
+        float4 s_Min, s_Max;
+        s_Spatial->CalculateBounds(s_Min, s_Max);
+#endif
         const SMatrix s_Matrix = s_Spatial->GetObjectToWorldMatrix();
         const SVector3 s_Size(s_Max.x - s_Min.x, s_Max.y - s_Min.y, s_Max.z - s_Min.z);
 
@@ -289,7 +292,7 @@ void NavKitSDKMod::FindZGeomEntityMesh(
 
     const ZGeomEntity* s_GeomEntity = p_Node->Entity.QueryInterface<ZGeomEntity>();
 
-    if (ZResourceIndex s_GeomEntityResourceIndex(s_GeomEntity->m_ResourceID.m_nResourceIndex);
+    if (ZResourceIndex s_GeomEntityResourceIndex(NK_RESOURCE_INDEX(s_GeomEntity->m_ResourceID));
         s_GeomEntityResourceIndex.val != -1) {
         std::string s_EntityID = std::format("{:016x}", p_Node->Entity->GetType()->m_nEntityID);
 
@@ -297,15 +300,15 @@ void NavKitSDKMod::FindZGeomEntityMesh(
             std::format("<{:08X}{:08X}>", p_Node->BlueprintFactory.m_IDHigh, p_Node->BlueprintFactory.m_IDLow);
 
         const auto s_PrimResourceInfo =
-            (*Globals::ResourceContainer)->m_resources[s_GeomEntityResourceIndex.val];
+            (*NK_GLOBALS()->ResourceContainer)->m_resources[s_GeomEntityResourceIndex.val];
         const auto s_PrimResourceId = s_PrimResourceInfo.rid.GetID();
         std::string s_PrimHash{ std::format("{:016X}", s_PrimResourceId) };
 
         TArray<uint8_t> s_Flags;
         TArray<ZResourceIndex> s_Indices;
         std::vector<std::string> s_MatiTextures;
-        Functions::ZResourceContainer_GetResourceReferences->Call(
-            *Globals::ResourceContainer, s_GeomEntityResourceIndex, s_Indices, s_Flags
+        NK_FUNCTIONS()->ZResourceContainer_GetResourceReferences->Call(
+            *NK_GLOBALS()->ResourceContainer, s_GeomEntityResourceIndex, s_Indices, s_Flags
         );
         std::vector<std::string> s_PrimMatis;
 
@@ -315,9 +318,9 @@ void NavKitSDKMod::FindZGeomEntityMesh(
                 continue;
             }
 
-            const ZRuntimeResourceID s_MatiRuntimeResourceID = (*Globals::ResourceContainer)->m_resources[s_MatiResourceIndex.val].rid;
+            const ZRuntimeResourceID s_MatiRuntimeResourceID = (*NK_GLOBALS()->ResourceContainer)->m_resources[s_MatiResourceIndex.val].rid;
             TResourcePtr<ZRenderMaterialInstance> s_MatiResource;
-            Globals::ResourceManager->GetResourcePtr(s_MatiResource, s_MatiRuntimeResourceID, 0);
+            NK_GLOBALS()->ResourceManager->GetResourcePtr(s_MatiResource, s_MatiRuntimeResourceID, 0);
             const auto& s_RenderMaterialInstance = s_MatiResource.GetResource();
 
             std::string s_MatiHash = std::format("{:016X}", s_MatiRuntimeResourceID.GetID());
@@ -348,32 +351,32 @@ void NavKitSDKMod::FindZGeomEntityMesh(
                     const ZResourceContainer::SResourceInfo& s_MaterialInstanceResourceInfo = s_MatiResource.GetResourceInfo();
 
                     for (const auto& s_TextureInfo : s_RenderMaterialInstance->m_TextureInfo) {
-                        if (s_TextureInfo.Name == s_DiffuseTexturePropertyName || s_TextureInfo.Name == "mapTexture2D_01") {
+                        if (NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == s_DiffuseTexturePropertyName || NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == "mapTexture2D_01") {
                             s_DiffuseTextureReferenceIndex = s_TextureInfo.nResourceOffset;
                         }
-                        else if (s_TextureInfo.Name == s_NormalTexturePropertyName || s_TextureInfo.Name == "mapTexture2DNormal_01") {
+                        else if (NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == s_NormalTexturePropertyName || NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == "mapTexture2DNormal_01") {
                             s_NormalTextureReferenceIndex = s_TextureInfo.nResourceOffset;
                         }
-                        else if (s_TextureInfo.Name == s_SpecularTexturePropertyName || s_TextureInfo.Name == "mapTexture2D_03") {
+                        else if (NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == s_SpecularTexturePropertyName || NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == "mapTexture2D_03") {
                             s_SpecularTextureReferenceIndex = s_TextureInfo.nResourceOffset;
                         }
                     }
 
                     if (s_DiffuseTextureReferenceIndex != -1) {
-                        const uint32_t s_DiffuseTextureResourceIndex = (*Globals::ResourceContainer)->m_references[s_MaterialInstanceResourceInfo.firstReferenceIndex + s_DiffuseTextureReferenceIndex].index;
-                        const ZRuntimeResourceID s_DiffuseTextureRuntimeResourceID = (*Globals::ResourceContainer)->m_resources[s_DiffuseTextureResourceIndex].rid;
+                        const uint32_t s_DiffuseTextureResourceIndex = (*NK_GLOBALS()->ResourceContainer)->m_references[s_MaterialInstanceResourceInfo.firstReferenceIndex + s_DiffuseTextureReferenceIndex].index;
+                        const ZRuntimeResourceID s_DiffuseTextureRuntimeResourceID = (*NK_GLOBALS()->ResourceContainer)->m_resources[s_DiffuseTextureResourceIndex].rid;
                         s_MeshMatiTextures.m_DiffuseTextureHash = std::format("{:016X}", s_DiffuseTextureRuntimeResourceID.GetID());
                     }
 
                     if (s_NormalTextureReferenceIndex != -1) {
-                        const uint32_t s_NormalTextureResourceIndex = (*Globals::ResourceContainer)->m_references[s_MaterialInstanceResourceInfo.firstReferenceIndex + s_NormalTextureReferenceIndex].index;
-                        const ZRuntimeResourceID s_NormalTextureRuntimeResourceID = (*Globals::ResourceContainer)->m_resources[s_NormalTextureResourceIndex].rid;
+                        const uint32_t s_NormalTextureResourceIndex = (*NK_GLOBALS()->ResourceContainer)->m_references[s_MaterialInstanceResourceInfo.firstReferenceIndex + s_NormalTextureReferenceIndex].index;
+                        const ZRuntimeResourceID s_NormalTextureRuntimeResourceID = (*NK_GLOBALS()->ResourceContainer)->m_resources[s_NormalTextureResourceIndex].rid;
                         s_MeshMatiTextures.m_NormalTextureHash = std::format("{:016X}", s_NormalTextureRuntimeResourceID.GetID());
                     }
 
                     if (s_SpecularTextureReferenceIndex != -1) {
-                        const uint32_t s_SpecularTextureResourceIndex = (*Globals::ResourceContainer)->m_references[s_MaterialInstanceResourceInfo.firstReferenceIndex + s_SpecularTextureReferenceIndex].index;
-                        const ZRuntimeResourceID s_SpecularTextureRuntimeResourceID = (*Globals::ResourceContainer)->m_resources[s_SpecularTextureResourceIndex].rid;
+                        const uint32_t s_SpecularTextureResourceIndex = (*NK_GLOBALS()->ResourceContainer)->m_references[s_MaterialInstanceResourceInfo.firstReferenceIndex + s_SpecularTextureReferenceIndex].index;
+                        const ZRuntimeResourceID s_SpecularTextureRuntimeResourceID = (*NK_GLOBALS()->ResourceContainer)->m_resources[s_SpecularTextureResourceIndex].rid;
                         s_MeshMatiTextures.m_SpecularTextureHash = std::format("{:016X}", s_SpecularTextureRuntimeResourceID.GetID());
                     }
                 }
@@ -503,7 +506,7 @@ void NavKitSDKMod::FindNavKitSceneMeshes(const bool p_OnlyCollidableMeshes, cons
 
         // Rooms
         std::unordered_map<std::string, std::string> s_RoomNameToFolderName;
-        for (const auto& s_RoomEntity : (*Globals::RoomManager)->m_RoomEntities) {
+        for (const auto& s_RoomEntity : NK_ROOM_MANAGER()->m_RoomEntities) {
             ZEntityRef s_RoomEntityRef;
             s_RoomEntity->GetID(s_RoomEntityRef);
 

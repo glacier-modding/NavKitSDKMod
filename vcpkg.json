@@ -12,5 +12,25 @@
         },
         "uwebsockets",
         "simdjson"
-    ]
+    ],
+    "features": {
+        "first-light": {
+            "description": "Packages the headers of 007 First Light's mod SDK need.",
+            "dependencies": [
+                "spdlog",
+                "cr",
+                "imgui",
+                "implot"
+            ]
+        },
+        "absolution": {
+            "description": "Packages the headers of Hitman: Absolution's mod SDK need.",
+            "dependencies": [
+                "spdlog",
+                "imgui",
+                "implot",
+                "directxtk"
+            ]
+        }
+    }
 }

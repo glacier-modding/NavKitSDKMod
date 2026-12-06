@@ -1,16 +1,13 @@
 #include "NavKitSDKMod.h"
 
 #include <cstring>
+#include <format>
+#include <sstream>
 
-#include <Logging.h>
-#include <Globals.h>
-#include <Hooks.h>
+#include "SceneJson.h"
 
-#include <Glacier/SGameUpdateEvent.h>
-#include <Glacier/ZGameLoopManager.h>
-#include <Glacier/ZScene.h>
-
-NavKitSDKMod::NavKitSDKMod() {
+NavKitSDKMod::NavKitSDKMod() : m_Server(*this) {
+#if defined(NAVKIT_GAME_HM3)
     // Keep the template entity blueprints that ZTemplateEntityBlueprintFactory frees once it has built its entities.
     // They hold the entity names, which name the rooms and room folders in the scene NavKit gets. The Editor mod
     // makes the same patch, so if it has already been made, the patterns are not found and there is nothing to do.
@@ -42,23 +39,28 @@ NavKitSDKMod::NavKitSDKMod() {
             "have patched it already."
         );
     }
+#endif
 }
 
 NavKitSDKMod::~NavKitSDKMod() {
     const ZMemberDelegate<NavKitSDKMod, void(const SGameUpdateEvent&)> s_Delegate(this, &NavKitSDKMod::OnFrameUpdate);
-    Globals::GameLoopManager->UnregisterFrameUpdate(s_Delegate, 1, EUpdateMode::eUpdateAlways);
+    NK_GLOBALS()->GameLoopManager->UnregisterFrameUpdate(s_Delegate, 1, EUpdateMode::eUpdateAlways);
 }
 
 void NavKitSDKMod::Init() {
-    Logger::Info("[NavKitSDKMod] Loading NavKitSDKMod {}.", NAVKITSDKMOD_VERSION);
+    Logger::Info("[NavKitSDKMod] Loading NavKitSDKMod {} for {}.", NAVKITSDKMOD_VERSION, c_NavKitGameName);
 
-    Hooks::ZEntitySceneContext_LoadScene->AddDetour(this, &NavKitSDKMod::OnLoadScene);
-    Hooks::ZEntitySceneContext_ClearScene->AddDetour(this, &NavKitSDKMod::OnClearScene);
+#if defined(NAVKIT_GAME_HM3)
+    NK_HOOKS()->ZEntitySceneContext_LoadScene->AddDetour(this, &NavKitSDKMod::OnLoadScene);
+#else
+    NK_HOOKS()->ZEntitySceneContext_CreateScene->AddDetour(this, &NavKitSDKMod::OnCreateScene);
+#endif
+    NK_HOOKS()->ZEntitySceneContext_ClearScene->AddDetour(this, &NavKitSDKMod::OnClearScene);
 }
 
 void NavKitSDKMod::OnEngineInitialized() {
     const ZMemberDelegate<NavKitSDKMod, void(const SGameUpdateEvent&)> s_Delegate(this, &NavKitSDKMod::OnFrameUpdate);
-    Globals::GameLoopManager->RegisterFrameUpdate(s_Delegate, 1, EUpdateMode::eUpdateAlways);
+    NK_GLOBALS()->GameLoopManager->RegisterFrameUpdate(s_Delegate, 1, EUpdateMode::eUpdateAlways);
 }
 
 void NavKitSDKMod::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
@@ -83,6 +85,41 @@ void NavKitSDKMod::ProcessTasks() {
     }
 }
 
+void NavKitSDKMod::SendNavKitScene(const bool p_OnlyCollidableMeshes, const SendFn& p_Send) {
+    SceneJson::SendNavKitScene(p_OnlyCollidableMeshes, p_Send);
+}
+
+std::string NavKitSDKMod::GetHitmanEntityJson() {
+#if defined(NAVKIT_GAME_HM3)
+    const auto s_LocalHitman = SDK()->GetLocalPlayer();
+
+    if (!s_LocalHitman || !s_LocalHitman.m_entityRef) {
+        throw std::runtime_error("Failed to get local hitman entity.");
+    }
+
+    const ZEntityRef s_Entity = s_LocalHitman.m_entityRef;
+#else
+    const auto* s_LocalPlayerData = NK_GLOBALS()->LocalPlayerData;
+
+    if (!s_LocalPlayerData || !s_LocalPlayerData->m_pCharacterImpl || !s_LocalPlayerData->m_pCharacterImpl->m_pCharacter) {
+        throw std::runtime_error("Failed to get local player entity.");
+    }
+
+    // DynamicGameplaySpawner -> Player, as the Editor mod finds it.
+    const ZEntityRef s_Entity =
+        s_LocalPlayerData->m_pCharacterImpl->m_pCharacter.m_entityRef.GetLogicalParent().GetLogicalParent();
+
+    if (!s_Entity) {
+        throw std::runtime_error("Failed to get local player entity.");
+    }
+#endif
+
+    std::ostringstream s_Stream;
+    SceneJson::WriteEntityDetails(s_Stream, s_Entity);
+    return s_Stream.str();
+}
+
+#if defined(NAVKIT_GAME_HM3)
 DEFINE_PLUGIN_DETOUR(NavKitSDKMod, bool, OnLoadScene, ZEntitySceneContext* th, SSceneInitParameters& p_Parameters) {
     std::vector<std::string> s_Bricks;
 
@@ -94,6 +131,22 @@ DEFINE_PLUGIN_DETOUR(NavKitSDKMod, bool, OnLoadScene, ZEntitySceneContext* th, S
 
     return { HookAction::Continue() };
 }
+#else
+DEFINE_PLUGIN_DETOUR(NavKitSDKMod, void, OnCreateScene, ZEntitySceneContext* th) {
+    // First Light names the scene's bricks by their runtime resource IDs only.
+    std::vector<std::string> s_Bricks;
+
+    if (th->m_SceneConfig) {
+        for (const auto& s_Brick : th->m_SceneConfig->m_aMainBrickFactoryRIDs) {
+            s_Bricks.push_back(std::format("{:016X}", s_Brick.GetID()));
+        }
+    }
+
+    m_Server.OnSceneLoading(std::string(std::string_view(th->m_SceneResource)), s_Bricks);
+
+    return { HookAction::Continue() };
+}
+#endif
 
 DEFINE_PLUGIN_DETOUR(NavKitSDKMod, void, OnClearScene, ZEntitySceneContext* th, bool p_FullyUnloadScene) {
     {
@@ -108,4 +161,8 @@ DEFINE_PLUGIN_DETOUR(NavKitSDKMod, void, OnClearScene, ZEntitySceneContext* th, 
     return { HookAction::Continue() };
 }
 
+#if defined(NAVKIT_GAME_HM3)
 DEFINE_ZHM_PLUGIN(NavKitSDKMod);
+#else
+DEFINE_ZKNT_PLUGIN(NavKitSDKMod)
+#endif

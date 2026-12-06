@@ -47,6 +47,65 @@
             "inherits": [
                 "base"
             ]
+        },
+        {
+            "name": "x64-Debug-FirstLight",
+            "displayName": "007 First Light Debug",
+            "inherits": [
+                "x64-Debug"
+            ],
+            "cacheVariables": {
+                "NAVKIT_GAME": "KNT"
+            }
+        },
+        {
+            "name": "x64-Release-FirstLight",
+            "displayName": "007 First Light Release",
+            "inherits": [
+                "x64-Release"
+            ],
+            "cacheVariables": {
+                "NAVKIT_GAME": "KNT"
+            }
+        },
+        {
+            "name": "base-x86",
+            "displayName": "Basic x86 Config",
+            "description": "Basic 32-bit build using Ninja generator, for Hitman: Absolution",
+            "hidden": true,
+            "inherits": [
+                "base"
+            ],
+            "architecture": {
+                "value": "x86",
+                "strategy": "external"
+            },
+            "cacheVariables": {
+                "VCPKG_TARGET_TRIPLET": "x86-windows-static",
+                "NAVKIT_GAME": "HMA"
+            }
+        },
+        {
+            "name": "x86-Debug-Absolution",
+            "displayName": "Hitman: Absolution Debug",
+            "inherits": [
+                "base-x86"
+            ],
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreadedDebug"
+            }
+        },
+        {
+            "name": "x86-Release-Absolution",
+            "displayName": "Hitman: Absolution Release",
+            "inherits": [
+                "base-x86"
+            ],
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded"
+            }
         }
     ]
 }

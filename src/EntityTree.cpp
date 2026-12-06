@@ -1,41 +1,92 @@
 #include "NavKitSDKMod.h"
 
 #include <queue>
+#include <type_traits>
 
-#include <Logging.h>
-#include <Globals.h>
+namespace {
+    ZEntitySceneContext* GetSceneContext() {
+#if defined(NAVKIT_GAME_HM3)
+        return Globals::Hitman5Module->m_pEntitySceneContext;
+#else
+        return SDK()->Globals()->GameSceneflowModule->m_pEntitySceneContext;
+#endif
+    }
 
-#include <Glacier/EntityFactory.h>
-#include <Glacier/ZModule.h>
-#include <Glacier/ZEntity.h>
-#include <Glacier/ZScene.h>
+    // An entity made by the second or a later blueprint of an aspect blueprint factory, which the tree leaves out.
+    bool IsSecondaryAspectEntity(const ZEntityRef p_Entity) {
+        if (!p_Entity.m_pObj || !*p_Entity.m_pObj) {
+            return false;
+        }
+
+#if defined(NAVKIT_GAME_HM3)
+        return (reinterpret_cast<intptr_t>(*p_Entity.m_pObj) & 1) != 0;
+#else
+        return reinterpret_cast<int64_t>(*p_Entity.m_pObj) < 0;
+#endif
+    }
+}
+
+std::vector<std::pair<ZEntityRef, ZEntityBlueprintFactoryBase*>> NavKitSDKMod::GetBrickEntities() const {
+    std::vector<std::pair<ZEntityRef, ZEntityBlueprintFactoryBase*>> s_Bricks;
+    const auto s_SceneCtx = GetSceneContext();
+
+#if defined(NAVKIT_GAME_HM3)
+    for (const auto& s_Brick : s_SceneCtx->m_aLoadedBricks) {
+        if (s_Brick.m_EntityRef) {
+            s_Bricks.emplace_back(s_Brick.m_EntityRef, s_Brick.m_EntityRef.GetBlueprintFactory());
+        }
+    }
+#else
+    for (const auto& s_Brick : s_SceneCtx->m_SceneConfig->m_aMainBricks) {
+        if (s_Brick.m_EntityType && s_Brick.m_BrickFactory) {
+            s_Bricks.emplace_back(
+                ZEntityRef(s_Brick.m_EntityType),
+                static_cast<ZEntityBlueprintFactoryBase*>(s_Brick.m_BrickFactory->GetBlueprint())
+            );
+        }
+    }
+
+    // Bricks that First Light loads and unloads as the player moves through the level, such as at checkpoints.
+    for (const auto& [s_BrickId, s_BrickEntity] : s_SceneCtx->m_aDynamicBrickEntities) {
+        const auto s_Factory = s_SceneCtx->m_aDynamicBrickBlueprintFactories.find(s_BrickId);
+
+        if (s_BrickEntity && s_Factory != s_SceneCtx->m_aDynamicBrickBlueprintFactories.end() && s_Factory->second) {
+            s_Bricks.emplace_back(ZEntityRef(s_BrickEntity), static_cast<ZEntityBlueprintFactoryBase*>(s_Factory->second));
+        }
+    }
+#endif
+
+    return s_Bricks;
+}
 
 // Builds the tree of the entities of the scene's bricks, like the Editor mod's entity tree without the entities
 // spawned at runtime, which NavKit does not export.
 void NavKitSDKMod::RebuildEntityTree() {
-    const auto s_SceneCtx = Globals::Hitman5Module->m_pEntitySceneContext;
+    const auto s_SceneCtx = GetSceneContext();
 
-    if (!s_SceneCtx
-        || !s_SceneCtx->m_pScene
-        || !s_SceneCtx->m_pScene.m_entityRef
-        || s_SceneCtx->m_aLoadedBricks.size() == 0) {
+#if defined(NAVKIT_GAME_HM3)
+    const bool s_HasBricks = s_SceneCtx && s_SceneCtx->m_aLoadedBricks.size() > 0;
+#else
+    const bool s_HasBricks = s_SceneCtx && s_SceneCtx->m_SceneConfig && s_SceneCtx->m_SceneConfig->m_aMainBricks.size() > 0;
+#endif
+
+    if (!s_HasBricks || !s_SceneCtx->m_pScene || !s_SceneCtx->m_pScene.m_entityRef) {
         Logger::Warn("[NavKitSDKMod] Cannot build the entity tree because no scene is loaded.");
         return;
     }
 
     const auto s_SceneEnt = s_SceneCtx->m_pScene.m_entityRef;
+    const auto s_EntsToProcess = GetBrickEntities();
 
-    std::vector<ZEntityRef> s_EntsToProcess;
-
-    for (const auto& s_Brick : s_SceneCtx->m_aLoadedBricks) {
-        if (s_Brick.m_EntityRef) {
-            s_EntsToProcess.push_back(s_Brick.m_EntityRef);
-        }
-    }
-
+#if defined(NAVKIT_GAME_HM3)
     const auto s_SceneBlueprintFactory = reinterpret_cast<ZTemplateEntityBlueprintFactory*>(
         s_SceneCtx->m_SceneConfig.m_sceneBlueprint.GetResourceData()
     );
+#else
+    const auto s_SceneBlueprintFactory = reinterpret_cast<ZTemplateEntityBlueprintFactory*>(
+        s_SceneCtx->m_SceneConfig->m_sceneFactoryResource.GetResource()->GetBlueprint()
+    );
+#endif
 
     const auto s_SceneNode = std::make_shared<EntityTreeNode>(
         "Scene root",
@@ -53,25 +104,33 @@ void NavKitSDKMod::RebuildEntityTree() {
     std::unordered_map<ZEntityRef, std::shared_ptr<EntityTreeNode>> s_NodeMap;
     s_NodeMap[s_SceneEnt] = s_SceneNode;
 
-    BuildEntityTree(s_NodeMap, s_SceneNode, s_UnparentedNode, s_EntsToProcess);
+    std::unordered_map<ZEntityRef, ZEntityBlueprintFactoryBase*> s_FactoryMap;
+    s_FactoryMap[s_SceneEnt] = s_SceneBlueprintFactory;
+
+    BuildEntityTree(s_NodeMap, s_FactoryMap, s_SceneNode, s_UnparentedNode, s_EntsToProcess);
+
+    size_t s_EntityCount;
 
     {
         std::scoped_lock s_Lock(m_EntityTreeMutex);
         m_EntityTree = s_SceneNode;
         m_UnparentedEntitiesNode = s_UnparentedNode;
         m_EntityTreeMap.swap(s_NodeMap);
+        m_BlueprintFactoryMap.swap(s_FactoryMap);
+        s_EntityCount = m_EntityTreeMap.size();
     }
 
-    Logger::Info("[NavKitSDKMod] Built the entity tree ({} entities).", m_EntityTreeMap.size());
+    Logger::Info("[NavKitSDKMod] Built the entity tree ({} entities).", s_EntityCount);
 
     m_Server.OnEntityTreeRebuilt();
 }
 
 void NavKitSDKMod::BuildEntityTree(
     std::unordered_map<ZEntityRef, std::shared_ptr<EntityTreeNode>>& p_NodeMap,
+    std::unordered_map<ZEntityRef, ZEntityBlueprintFactoryBase*>& p_FactoryMap,
     const std::shared_ptr<EntityTreeNode>& p_SceneNode,
     const std::shared_ptr<EntityTreeNode>& p_UnparentedNode,
-    const std::vector<ZEntityRef>& p_Entities
+    const std::vector<std::pair<ZEntityRef, ZEntityBlueprintFactoryBase*>>& p_Entities
 ) {
     // Go through a first pass by creating all the nodes of the tree using a BFS
     // approach. We'll also opportunistically assign children nodes to parents we've
@@ -81,13 +140,10 @@ void NavKitSDKMod::BuildEntityTree(
     std::queue<std::pair<ZEntityBlueprintFactoryBase*, ZEntityRef>> s_NodeQueue;
     std::queue<std::shared_ptr<EntityTreeNode>> s_ParentlessNodes;
 
-    for (const auto& s_Entity : p_Entities) {
-        if (!s_Entity) {
-            continue;
-        }
-
-        if (const auto s_BpFactory = s_Entity.GetBlueprintFactory()) {
+    for (const auto& [s_Entity, s_BpFactory] : p_Entities) {
+        if (s_Entity && s_BpFactory) {
             s_NodeQueue.emplace(s_BpFactory, s_Entity);
+            p_FactoryMap.emplace(s_Entity, s_BpFactory);
         }
     }
 
@@ -101,13 +157,20 @@ void NavKitSDKMod::BuildEntityTree(
         const bool s_IsAspectEntityBlueprintFactory = s_CurrentFactory->IsAspectEntityBlueprintFactory();
 
         // Go through each of its sub-entities and create nodes for them.
-        for (int i = 0; i < s_SubEntityCount; ++i) {
+        for (std::remove_const_t<decltype(s_SubEntityCount)> i = 0; i < s_SubEntityCount; ++i) {
             const ZEntityRef s_SubEntity = s_CurrentFactory->GetSubEntity(s_CurrentRoot.m_pObj, i);
             const auto s_SubEntityFactory = s_CurrentFactory->GetSubEntityBlueprint(i);
 
-            if (!s_SubEntity.GetEntity() || !s_SubEntity->GetType()) {
+            if (!s_SubEntity.m_pObj || !s_SubEntity.GetEntity() || !s_SubEntity->GetType()) {
                 continue;
             }
+
+#if defined(NAVKIT_GAME_KNT)
+            // First Light marks the entities of the second and later blueprints of an aspect factory as it builds them.
+            if (IsSecondaryAspectEntity(s_SubEntity)) {
+                continue;
+            }
+#endif
 
             // Skip the root entity of the referenced factory.
             if (p_NodeMap.contains(s_SubEntity)) {
@@ -115,6 +178,7 @@ void NavKitSDKMod::BuildEntityTree(
                 // entity is skipped.
                 if (s_SubEntityFactory && s_SubEntityFactory->GetSubEntitiesCount() > 0) {
                     s_NodeQueue.emplace(s_SubEntityFactory, s_SubEntity);
+                    p_FactoryMap.emplace(s_SubEntity, s_SubEntityFactory);
                 }
 
                 continue;
@@ -139,7 +203,7 @@ void NavKitSDKMod::BuildEntityTree(
                 const uint32_t s_SubEntityIndex =
                     s_AspectEntityBlueprintFactory->m_aSubEntitiesLookUp[i].m_nSubentityIdx;
                 const auto s_TemplateBpFactory = reinterpret_cast<ZTemplateEntityBlueprintFactory*>(
-                    s_AspectEntityBlueprintFactory->m_aBlueprintFactories[s_AspectIndex]
+                    NK_ASPECT_FACTORIES(s_AspectEntityBlueprintFactory)[s_AspectIndex]
                 );
 
                 if (s_TemplateBpFactory->m_pTemplateEntityBlueprint) {
@@ -173,6 +237,7 @@ void NavKitSDKMod::BuildEntityTree(
             // If the sub-entity has a factory with more sub-entities, add it to the queue.
             if (s_SubEntityFactory && s_SubEntityFactory->GetSubEntitiesCount() > 0) {
                 s_NodeQueue.emplace(s_SubEntityFactory, s_SubEntity);
+                p_FactoryMap.emplace(s_SubEntity, s_SubEntityFactory);
             }
 
             p_NodeMap[s_SubEntity] = s_SubEntityNode;
@@ -185,9 +250,7 @@ void NavKitSDKMod::BuildEntityTree(
         s_ParentlessNodes.pop();
 
         // Skip entities from second and later factories referenced by aspect factories.
-        if (s_Node->Entity &&
-            *s_Node->Entity.m_pObj &&
-            reinterpret_cast<intptr_t>(*s_Node->Entity.m_pObj) & 1) {
+        if (s_Node->Entity && IsSecondaryAspectEntity(s_Node->Entity)) {
             continue;
         }
 
@@ -211,6 +274,16 @@ void NavKitSDKMod::BuildEntityTree(
 bool NavKitSDKMod::HasEntityTree() {
     std::shared_lock s_Lock(m_EntityTreeMutex);
     return m_EntityTree != nullptr;
+}
+
+ZEntityBlueprintFactoryBase* NavKitSDKMod::GetBlueprintFactory(const ZEntityRef p_Entity) const {
+#if defined(NAVKIT_GAME_HM3)
+    return p_Entity.GetBlueprintFactory();
+#else
+    // First Light's SDK cannot read the factory from the entity, so this uses the factories the tree was built from.
+    const auto s_It = m_BlueprintFactoryMap.find(p_Entity);
+    return s_It != m_BlueprintFactoryMap.end() ? s_It->second : nullptr;
+#endif
 }
 
 bool NavKitSDKMod::IsUnparentedEntitiesNode(const std::shared_ptr<EntityTreeNode>& p_Node) const {

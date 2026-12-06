@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cctype>
+#include <string>
+
 struct EntityNameCompare {
     struct Parsed {
         std::string m_Base;

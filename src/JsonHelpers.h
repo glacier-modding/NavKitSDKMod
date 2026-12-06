@@ -1,8 +1,16 @@
 #pragma once
 
-#include <Glacier/ZMath.h>
-#include <Glacier/ZString.h>
+#include <cstdint>
+#include <string>
+#include <string_view>
+
 #include <simdjson.h>
+
+#if defined(NAVKIT_GAME_HM3)
+#include <Glacier/ZString.h>
+#elif defined(NAVKIT_GAME_KNT)
+#include <Glacier/ZString.hpp>
+#endif
 
 inline std::string write_json(int64_t p_Value) {
     char s_NumberBuffer[24];
@@ -64,9 +72,11 @@ inline std::string write_json(const std::string& p_Value) {
     return write_json(std::string_view(p_Value));
 }
 
+#if defined(NAVKIT_GAME_HM3) || defined(NAVKIT_GAME_KNT)
 inline std::string write_json(const ZString& p_Value) {
     return write_json(std::string_view(p_Value));
 }
+#endif
 
 inline std::string write_json(bool p_Value) {
     return p_Value ? "true" : "false";

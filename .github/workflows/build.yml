@@ -127,6 +127,10 @@ jobs:
               "Copy `NavKitSDKMod.dll` from `NavKitSDKMod-Release.zip` to the ZHMModSDK `mods` folder (for example "
               "`HITMAN 3\\Retail\\mods`), then enable `NavKitSDKMod` in the ZHMModSDK menu and restart the game.",
               "",
+              "For 007 First Light, copy `NavKitSDKMod.dll` from `NavKitSDKMod-FirstLight.zip` to the ZKntSDK `mods` "
+              "folder. For Hitman: Absolution, copy it from `NavKitSDKMod-Absolution.zip` to the HitmanAbsolutionSDK "
+              "`mods` folder.",
+              "",
           ])
 
           notes_path = "release-notes.md"
@@ -173,6 +177,14 @@ jobs:
         with:
           submodules: recursive
 
+      # No HitmanAbsolutionSDK release has its development package yet, so it comes from the SDK's CI build of
+      # pavledev/HitmanAbsolutionSDK@09cef70. CI artifacts expire, so set HMASDK_VER in CMakeLists.txt instead once a
+      # release has DevPkg-HitmanAbsolutionSDK.zip.
+      - name: Download Hitman Absolution SDK development package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 35920602133 --repo pavledev/HitmanAbsolutionSDK --name DevPkg-HitmanAbsolutionSDK --dir _hmasdk
+
       - name: Setup VS environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -190,6 +202,24 @@ jobs:
           cmake --build _build/x64-Release --parallel
           cmake --install _build/x64-Release
 
+      - name: Build and install 007 First Light release
+        run: |
+          cmake --preset x64-Release-FirstLight .
+          cmake --build _build/x64-Release-FirstLight --parallel
+          cmake --install _build/x64-Release-FirstLight
+
+      # Hitman: Absolution is 32-bit, so its mod is built for x86.
+      - name: Setup x86 VS environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+
+      - name: Build and install Hitman Absolution release
+        run: |
+          cmake --preset x86-Release-Absolution -DHMASDK_DIR="$PWD/_hmasdk" .
+          cmake --build _build/x86-Release-Absolution --parallel
+          cmake --install _build/x86-Release-Absolution
+
       - name: Copy debug artifacts
         run: |
           mkdir _dist-debug
@@ -202,6 +232,14 @@ jobs:
           Copy-Item _install/x64-Release/bin/* -Destination _dist-release/ -Recurse
           Copy-Item LICENSE -Destination _dist-release/LICENSE
 
+      - name: Copy 007 First Light and Hitman Absolution artifacts
+        run: |
+          mkdir _dist-firstlight, _dist-absolution
+          Copy-Item _install/x64-Release-FirstLight/bin/* -Destination _dist-firstlight/ -Recurse
+          Copy-Item LICENSE -Destination _dist-firstlight/LICENSE
+          Copy-Item _install/x86-Release-Absolution/bin/* -Destination _dist-absolution/ -Recurse
+          Copy-Item LICENSE -Destination _dist-absolution/LICENSE
+
       - name: Archive debug
         uses: actions/upload-artifact@v4
         with:
@@ -213,6 +251,18 @@ jobs:
         with:
           name: NavKitSDKMod-Release
           path: _dist-release/*
+
+      - name: Archive 007 First Light release
+        uses: actions/upload-artifact@v4
+        with:
+          name: NavKitSDKMod-FirstLight
+          path: _dist-firstlight/*
+
+      - name: Archive Hitman Absolution release
+        uses: actions/upload-artifact@v4
+        with:
+          name: NavKitSDKMod-Absolution
+          path: _dist-absolution/*
 
   create_release:
     name: Rebuild release
@@ -230,6 +280,14 @@ jobs:
           ref: ${{ needs.create_versioned_release.outputs.sha }}
           submodules: recursive
 
+      # No HitmanAbsolutionSDK release has its development package yet, so it comes from the SDK's CI build of
+      # pavledev/HitmanAbsolutionSDK@09cef70. CI artifacts expire, so set HMASDK_VER in CMakeLists.txt instead once a
+      # release has DevPkg-HitmanAbsolutionSDK.zip.
+      - name: Download Hitman Absolution SDK development package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 35920602133 --repo pavledev/HitmanAbsolutionSDK --name DevPkg-HitmanAbsolutionSDK --dir _hmasdk
+
       - name: Setup VS environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -247,16 +305,40 @@ jobs:
           cmake --build _build/x64-Release --parallel
           cmake --install _build/x64-Release
 
+      - name: Build and install 007 First Light release
+        run: |
+          cmake --preset x64-Release-FirstLight .
+          cmake --build _build/x64-Release-FirstLight --parallel
+          cmake --install _build/x64-Release-FirstLight
+
+      # Hitman: Absolution is 32-bit, so its mod is built for x86.
+      - name: Setup x86 VS environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+
+      - name: Build and install Hitman Absolution release
+        run: |
+          cmake --preset x86-Release-Absolution -DHMASDK_DIR="$PWD/_hmasdk" .
+          cmake --build _build/x86-Release-Absolution --parallel
+          cmake --install _build/x86-Release-Absolution
+
       - name: Package release assets
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force _dist-debug, _dist-release, _release-assets | Out-Null
+          New-Item -ItemType Directory -Force _dist-debug, _dist-release, _dist-firstlight, _dist-absolution, _release-assets | Out-Null
           Copy-Item _install/x64-Debug/bin/* -Destination _dist-debug/ -Recurse
           Copy-Item LICENSE -Destination _dist-debug/LICENSE
           Copy-Item _install/x64-Release/bin/* -Destination _dist-release/ -Recurse
           Copy-Item LICENSE -Destination _dist-release/LICENSE
           Compress-Archive -Path _dist-debug/* -DestinationPath _release-assets/NavKitSDKMod-Debug.zip
           Compress-Archive -Path _dist-release/* -DestinationPath _release-assets/NavKitSDKMod-Release.zip
+          Copy-Item _install/x64-Release-FirstLight/bin/* -Destination _dist-firstlight/ -Recurse
+          Copy-Item LICENSE -Destination _dist-firstlight/LICENSE
+          Compress-Archive -Path _dist-firstlight/* -DestinationPath _release-assets/NavKitSDKMod-FirstLight.zip
+          Copy-Item _install/x86-Release-Absolution/bin/* -Destination _dist-absolution/ -Recurse
+          Copy-Item LICENSE -Destination _dist-absolution/LICENSE
+          Compress-Archive -Path _dist-absolution/* -DestinationPath _release-assets/NavKitSDKMod-Absolution.zip
 
       - name: Upload release assets
         uses: actions/upload-artifact@v4
@@ -293,10 +375,14 @@ jobs:
         run: |
           test -f release-assets/NavKitSDKMod-Release.zip
           test -f release-assets/NavKitSDKMod-Debug.zip
+          test -f release-assets/NavKitSDKMod-FirstLight.zip
+          test -f release-assets/NavKitSDKMod-Absolution.zip
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$SHA" \
             --title "NavKitSDKMod $TAG" \
             --notes-file release-notes/release-notes.md \
             release-assets/NavKitSDKMod-Release.zip \
-            release-assets/NavKitSDKMod-Debug.zip
+            release-assets/NavKitSDKMod-Debug.zip \
+            release-assets/NavKitSDKMod-FirstLight.zip \
+            release-assets/NavKitSDKMod-Absolution.zip
