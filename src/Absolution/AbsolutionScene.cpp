@@ -192,7 +192,9 @@ std::string AbsolutionScene::WriteEntityJson(
     return s_Stream.str();
 }
 
-void AbsolutionScene::Send(const bool p_OnlyCollidableMeshes, const INavKitGame::SendFn& p_Send) const {
+void AbsolutionScene::Send(
+    const bool p_OnlyCollidableMeshes, const std::vector<std::string>& p_SeedPoints, const INavKitGame::SendFn& p_Send
+) const {
     const auto s_Meshes = FindMeshes();
     size_t s_CollidableCount = 0;
 
@@ -264,9 +266,15 @@ void AbsolutionScene::Send(const bool p_OnlyCollidableMeshes, const INavKitGame:
 
     s_Flush();
 
+    p_Send("],\"pfBoxes\":[],\"pfSeedPoints\":[");
+
+    for (size_t i = 0; i < p_SeedPoints.size(); ++i) {
+        p_Send(i == 0 ? p_SeedPoints[i] : "," + p_SeedPoints[i]);
+    }
+
     // The sections of HITMAN 3's scene that Absolution has no entities for, so the scene has the same shape.
     for (const char* s_Key : {
-             "pfBoxes", "pfSeedPoints", "gates", "rooms", "aiAreaWorld", "aiArea", "volumeBoxes", "volumeSpheres",
+             "gates", "rooms", "aiAreaWorld", "aiArea", "volumeBoxes", "volumeSpheres",
              "volumeShapes", "mapSpaceConfigs", "uiControls", "scatters", "voxelSpaces", "backdrops", "crowds", "matis",
              "primMatis"
          }) {

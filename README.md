@@ -10,7 +10,7 @@ NavKitSDKMod is a mod that sends the loaded scene to [NavKit](https://github.com
 
 NavKit uses the scene to build navmeshes (NAVP), AI reasoning grids (AIRG), crowd maps, maps and scatter data. For HITMAN 3 and 007 First Light, which share most of their engine, the mod sends the meshes of the scene with their collision, materials and rooms, and the pathfinding boxes and seed points, gates, rooms, AI areas, volumes, crowds, map space configs, UI controls, scatters and voxel spaces.
 
-Hitman: Absolution's engine is older, so its build has a scene export of its own. It sends the scene's geometry entities (the runtime resource IDs of their PRIMs, which NavKit reads the PRIMs from the game's install by, their names and world transforms), in the same format, with the other sections empty. Which meshes have collision is read from their static physics aspects; when none is found, it sends all of them.
+Hitman: Absolution's engine is older, so its build has a scene export of its own. It sends the scene's geometry entities (the runtime resource IDs of their PRIMs, which NavKit reads the PRIMs from the game's install by, their names and world transforms), in the same format. Which meshes have collision is read from their static physics aspects; when none is found, it sends all of them. Absolution has no pathfinding seed points, so the mod sends the place where 47 started the mission as the scene's seed point, and NavKit keeps the parts of the navmesh he can walk to from there. The other sections are empty.
 
 ## Installation Instructions
 
@@ -28,6 +28,8 @@ The Editor mod is not needed. Both mods can be enabled at once.
 Install the game's mod SDK, then copy `NavKitSDKMod.dll` from the game's release zip to that SDK's `mods` folder and enable it in the SDK's menu. NavKit tells the games apart by the `game` the mod reports.
 
 The Absolution build learns the names of the scene's entities as their blueprints load, so enable it before loading the mission. Entities of blueprints loaded before it are named by their index.
+
+To start a story mission without going through the menu, set `auto_load_scene` in the `[general]` section of the mod's settings file, `mods\NavKitSDKMod.ini` in the game's folder, to the mission's scene, such as `assembly:/scenes/l01/l01_main.entity`. The mod starts it from its first checkpoint once the main menu is up.
 
 ## Protocol
 

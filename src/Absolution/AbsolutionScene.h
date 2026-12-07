@@ -44,7 +44,11 @@ public:
     bool IsBuilt() const { return m_Built; }
     size_t EntityCount() const { return m_Entities.size(); }
 
-    void Send(bool p_OnlyCollidableMeshes, const INavKitGame::SendFn& p_Send) const;
+    // Sends the scene JSON. Absolution has no PF seed point entities, so @p p_SeedPoints, entity JSON from
+    // WriteEntityJson, are sent as its seed points.
+    void Send(
+        bool p_OnlyCollidableMeshes, const std::vector<std::string>& p_SeedPoints, const INavKitGame::SendFn& p_Send
+    ) const;
 
     static std::string WriteEntityJson(
         const std::string& p_Id, const std::string& p_Name, const SVector3& p_Position, const SVector4& p_Rotation,

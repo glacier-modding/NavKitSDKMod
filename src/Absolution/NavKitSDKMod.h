@@ -41,6 +41,21 @@ public:
 private:
     void OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent);
 
+    // Once the first scene, the main menu, has run for a moment, starts the auto_load_scene setting's mission from its
+    // start, as the menu does when a story mission is picked.
+    void UpdateAutoLoadScene();
+
+    // A scene was created. ZEntitySceneContext::CreateScene says so, unless a mod before this one in mods.ini stops its
+    // detours (the Camera mod does), so each frame also checks whether the loaded scene changed.
+    void OnSceneCreated(const std::string& p_SceneResource);
+    void DetectSceneChange();
+
+    // Records where 47 starts the loaded mission: the first place he stays at for a moment once he is in the scene.
+    void UpdateHitmanStart();
+    void ResetHitmanStart();
+    // 47's position and rotation, or false when he is not in the scene.
+    static bool GetHitmanTransform(SVector3& p_Position, SVector4& p_Rotation);
+
     DECLARE_THISCALL_MOD_DETOUR(
         NavKitSDKMod, void, ZEntitySceneContext_CreateScene, ZEntitySceneContext* th, const ZString& p_StreamingState
     );
@@ -62,6 +77,24 @@ private:
 
     // Only used on the update thread.
     AbsolutionScene m_Scene;
+    // The loaded root entity of the scene OnSceneCreated was last called for.
+    void* m_CreatedScene = nullptr;
+    bool m_SceneCreatePending = false;
+
+    // The [general] auto_load_scene setting in mods/NavKitSDKMod.ini: the scene of a story mission to start once the
+    // main menu is up, or empty.
+    std::string m_AutoLoadScene;
+    // Frames left to wait before starting it, counted from the first scene's creation; negative when not waiting.
+    int m_AutoLoadSceneFrames = -1;
+    bool m_AutoLoadSceneDone = false;
+    // ZLevelManager::SwitchToScene, found in the game's code, or null.
+    void* m_SwitchToScene = nullptr;
+
+    // Where 47 started the loaded mission, as the entity JSON of a seed point, or empty until he has stood still there.
+    std::string m_HitmanStart;
+    SVector3 m_HitmanLastPosition;
+    // How many frames in a row 47 has been at m_HitmanLastPosition.
+    int m_HitmanStillFrames = 0;
 
     // Declared last, so it shuts down before the scene and the task queue that its requests use.
     NavKitServer m_Server;
