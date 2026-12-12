@@ -59,6 +59,16 @@ void SceneJson::SendNavKitScene(const bool p_OnlyCollidableMeshes, const INavKit
                         p_Stream << write_json("roomName") << ":" << write_json(s_RoomName) << ",";
                         p_Stream << write_json("roomFolderName") << ":" << write_json(s_FolderName) << ",";
                         p_Stream << write_json("isWater") << ":" << (s_IsWater ? "true" : "false") << ",";
+
+                        // The template and blueprint the mesh's entity is made from, which a Glacier brick needs.
+                        if (const auto [s_FactoryId, s_BlueprintId] = Plugin()->GetEntityFactoryResourceIds(s_Entity);
+                            s_FactoryId != 0 && s_BlueprintId != 0) {
+                            p_Stream << write_json("factory") << ":" << write_json(std::format("{:016X}", s_FactoryId))
+                                << ",";
+                            p_Stream << write_json("blueprint") << ":"
+                                << write_json(std::format("{:016X}", s_BlueprintId)) << ",";
+                        }
+
                         p_Stream << write_json("entity") << ":";
 
                         WriteEntityTransforms(p_Stream, s_Quat, s_Entity);
@@ -388,11 +398,12 @@ void SceneJson::WriteEntityIdentity(std::ostream& p_Stream, ZEntityRef p_Entity)
             p_Stream << write_json("tblu") << ":" << write_json(
                 std::format("{:016X}", static_cast<ZEntityBlueprintFactoryBase*>(s_Factory)->m_ridResource.GetID())
             ) << ",";
+            return;
         }
     }
-    else {
-        p_Stream << write_json("name") << ":" << write_json(Plugin()->GetEntityName(p_Entity, false)) << ",";
-    }
+
+    // NavKit needs a name for every entity, so one that its defining template does not name gets its name in the tree.
+    p_Stream << write_json("name") << ":" << write_json(Plugin()->GetEntityName(p_Entity, false)) << ",";
 }
 
 namespace {

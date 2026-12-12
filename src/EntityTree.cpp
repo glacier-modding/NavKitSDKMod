@@ -24,6 +24,56 @@ namespace {
         return reinterpret_cast<int64_t>(*p_Entity.m_pObj) < 0;
 #endif
     }
+
+    // Maps the blueprint factory of each template factory under the given one to the template factory, which knows the
+    // factories of its sub-entities while the blueprint factory only knows their blueprints.
+    void AddTemplateFactories(
+        IEntityFactory* p_Factory,
+        std::unordered_map<const void*, ZTemplateEntityFactory*>& p_TemplateFactories
+    ) {
+        if (!p_Factory) {
+            return;
+        }
+
+        if (p_Factory->IsTemplateEntityFactory()) {
+            const auto s_TemplateFactory = static_cast<ZTemplateEntityFactory*>(p_Factory);
+            const void* s_Blueprint = s_TemplateFactory->m_blueprintResource.GetResourceData();
+
+            if (!s_Blueprint || !p_TemplateFactories.emplace(s_Blueprint, s_TemplateFactory).second) {
+                return;
+            }
+
+            for (const auto s_SubFactory : s_TemplateFactory->m_pFactories) {
+                AddTemplateFactories(s_SubFactory, p_TemplateFactories);
+            }
+        }
+        else if (p_Factory->IsAspectEntityFactory()) {
+            for (const auto& s_AspectFactory : static_cast<ZAspectEntityFactory*>(p_Factory)->m_factoryResources) {
+                AddTemplateFactories(s_AspectFactory.GetResource(), p_TemplateFactories);
+            }
+        }
+    }
+
+    // The resource ID of a factory, for the kinds of factory a brick can name as an entity's factory.
+    uint64_t FactoryResourceId(IEntityFactory* p_Factory) {
+        if (!p_Factory) {
+            return 0;
+        }
+
+        if (p_Factory->IsTemplateEntityFactory()) {
+            return static_cast<ZTemplateEntityFactory*>(p_Factory)->m_ridResource.GetID();
+        }
+
+        if (p_Factory->IsAspectEntityFactory()) {
+            return static_cast<ZAspectEntityFactory*>(p_Factory)->m_ridResource.GetID();
+        }
+
+        if (p_Factory->IsCppEntityFactory()) {
+            return static_cast<ZCppEntityFactory*>(p_Factory)->m_ridResource.GetID();
+        }
+
+        return 0;
+    }
 }
 
 std::vector<std::pair<ZEntityRef, ZEntityBlueprintFactoryBase*>> NavKitSDKMod::GetBrickEntities() const {
@@ -107,7 +157,37 @@ void NavKitSDKMod::RebuildEntityTree() {
     std::unordered_map<ZEntityRef, ZEntityBlueprintFactoryBase*> s_FactoryMap;
     s_FactoryMap[s_SceneEnt] = s_SceneBlueprintFactory;
 
-    BuildEntityTree(s_NodeMap, s_FactoryMap, s_SceneNode, s_UnparentedNode, s_EntsToProcess);
+    std::unordered_map<const void*, ZTemplateEntityFactory*> s_TemplateFactoryMap;
+
+#if defined(NAVKIT_GAME_HM3)
+    for (const auto& s_Brick : s_SceneCtx->m_aLoadedBricks) {
+        TResourcePtr<IEntityFactory> s_BrickFactory;
+        NK_GLOBALS()->ResourceManager->GetResourcePtr(s_BrickFactory, s_Brick.m_RuntimeResourceID, 0);
+        AddTemplateFactories(s_BrickFactory.GetResource(), s_TemplateFactoryMap);
+    }
+#else
+    for (const auto& s_Brick : s_SceneCtx->m_SceneConfig->m_aMainBricks) {
+        AddTemplateFactories(s_Brick.m_BrickFactory, s_TemplateFactoryMap);
+    }
+
+    // First Light streams the level in as dynamic bricks, which the main bricks do not hold.
+    for (const auto& [s_BrickId, s_BrickBlueprintFactory] : s_SceneCtx->m_aDynamicBrickBlueprintFactories) {
+        TResourcePtr<IEntityFactory> s_BrickFactory;
+        NK_GLOBALS()->ResourceManager->GetResourcePtr(s_BrickFactory, s_BrickId, 0);
+        AddTemplateFactories(s_BrickFactory.GetResource(), s_TemplateFactoryMap);
+    }
+
+    // And spawns entities, such as parked vehicles, from templates that no brick holds.
+    if (const auto s_EntityManager = NK_GLOBALS()->EntityManager) {
+        for (const auto& [s_EntityId, s_DynamicEntity] : s_EntityManager->m_DynamicEntities) {
+            AddTemplateFactories(s_DynamicEntity.second.GetResource(), s_TemplateFactoryMap);
+        }
+    }
+#endif
+
+    std::unordered_map<ZEntityRef, std::vector<std::pair<ZEntityBlueprintFactoryBase*, uint32_t>>> s_SubEntitySlots;
+
+    BuildEntityTree(s_NodeMap, s_FactoryMap, s_SubEntitySlots, s_SceneNode, s_UnparentedNode, s_EntsToProcess);
 
     size_t s_EntityCount;
 
@@ -117,6 +197,8 @@ void NavKitSDKMod::RebuildEntityTree() {
         m_UnparentedEntitiesNode = s_UnparentedNode;
         m_EntityTreeMap.swap(s_NodeMap);
         m_BlueprintFactoryMap.swap(s_FactoryMap);
+        m_TemplateFactoryMap.swap(s_TemplateFactoryMap);
+        m_SubEntitySlots.swap(s_SubEntitySlots);
         s_EntityCount = m_EntityTreeMap.size();
     }
 
@@ -128,6 +210,7 @@ void NavKitSDKMod::RebuildEntityTree() {
 void NavKitSDKMod::BuildEntityTree(
     std::unordered_map<ZEntityRef, std::shared_ptr<EntityTreeNode>>& p_NodeMap,
     std::unordered_map<ZEntityRef, ZEntityBlueprintFactoryBase*>& p_FactoryMap,
+    std::unordered_map<ZEntityRef, std::vector<std::pair<ZEntityBlueprintFactoryBase*, uint32_t>>>& p_SubEntitySlots,
     const std::shared_ptr<EntityTreeNode>& p_SceneNode,
     const std::shared_ptr<EntityTreeNode>& p_UnparentedNode,
     const std::vector<std::pair<ZEntityRef, ZEntityBlueprintFactoryBase*>>& p_Entities
@@ -171,6 +254,9 @@ void NavKitSDKMod::BuildEntityTree(
                 continue;
             }
 #endif
+
+            // The factories are walked from the outside in.
+            p_SubEntitySlots[s_SubEntity].emplace_back(s_CurrentFactory, static_cast<uint32_t>(i));
 
             // Skip the root entity of the referenced factory.
             if (p_NodeMap.contains(s_SubEntity)) {
@@ -284,6 +370,68 @@ ZEntityBlueprintFactoryBase* NavKitSDKMod::GetBlueprintFactory(const ZEntityRef 
     const auto s_It = m_BlueprintFactoryMap.find(p_Entity);
     return s_It != m_BlueprintFactoryMap.end() ? s_It->second : nullptr;
 #endif
+}
+
+std::pair<uint64_t, uint64_t> NavKitSDKMod::GetEntityFactoryResourceIds(const ZEntityRef p_Entity) const {
+    const auto s_Slots = m_SubEntitySlots.find(p_Entity);
+
+    if (s_Slots == m_SubEntitySlots.end()) {
+        return { 0, 0 };
+    }
+
+    // The factory and blueprint of the entity in a blueprint factory that made it, if they are known.
+    const auto s_FactoryInSlot = [this](
+        ZEntityBlueprintFactoryBase* p_Blueprint,
+        uint32_t p_Index
+    ) -> std::pair<IEntityFactory*, ZEntityBlueprintFactoryBase*> {
+        // An aspect blueprint factory made the entity with one of the template blueprint factories it combines.
+        if (p_Blueprint && p_Blueprint->IsAspectEntityBlueprintFactory()) {
+            const auto s_AspectBlueprint = reinterpret_cast<ZAspectEntityBlueprintFactory*>(p_Blueprint);
+
+            if (p_Index >= s_AspectBlueprint->m_aSubEntitiesLookUp.size()) {
+                return { nullptr, nullptr };
+            }
+
+            const auto& s_LookUp = s_AspectBlueprint->m_aSubEntitiesLookUp[p_Index];
+
+            if (s_LookUp.m_nAspectIdx >= NK_ASPECT_FACTORIES(s_AspectBlueprint).size()) {
+                return { nullptr, nullptr };
+            }
+
+            p_Blueprint = static_cast<ZEntityBlueprintFactoryBase*>(
+                NK_ASPECT_FACTORIES(s_AspectBlueprint)[s_LookUp.m_nAspectIdx]
+            );
+            p_Index = s_LookUp.m_nSubentityIdx;
+        }
+
+        if (!p_Blueprint || !p_Blueprint->IsTemplateEntityBlueprintFactory()) {
+            return { nullptr, nullptr };
+        }
+
+        const auto s_TemplateFactory = m_TemplateFactoryMap.find(p_Blueprint);
+
+        if (s_TemplateFactory == m_TemplateFactoryMap.end() ||
+            p_Index >= s_TemplateFactory->second->m_pFactories.size()) {
+            return { nullptr, nullptr };
+        }
+
+        return {
+            s_TemplateFactory->second->m_pFactories[p_Index],
+            static_cast<ZEntityBlueprintFactoryBase*>(p_Blueprint->GetSubEntityBlueprint(p_Index))
+        };
+    };
+
+    // The innermost template that the entity is an instance of: for a mesh, the template of its PRIM, which the
+    // aspects and classes that it is made of inside that template know nothing of.
+    for (auto s_Slot = s_Slots->second.rbegin(); s_Slot != s_Slots->second.rend(); ++s_Slot) {
+        const auto [s_Factory, s_Blueprint] = s_FactoryInSlot(s_Slot->first, s_Slot->second);
+
+        if (s_Factory && s_Blueprint && s_Factory->IsTemplateEntityFactory()) {
+            return { FactoryResourceId(s_Factory), s_Blueprint->m_ridResource.GetID() };
+        }
+    }
+
+    return { 0, 0 };
 }
 
 bool NavKitSDKMod::IsUnparentedEntitiesNode(const std::shared_ptr<EntityTreeNode>& p_Node) const {

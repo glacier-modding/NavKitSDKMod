@@ -506,7 +506,12 @@ void NavKitSDKMod::FindNavKitSceneMeshes(const bool p_OnlyCollidableMeshes, cons
 
         // Rooms
         std::unordered_map<std::string, std::string> s_RoomNameToFolderName;
+        // First Light leaves the slots of rooms it has streamed out empty.
         for (const auto& s_RoomEntity : NK_ROOM_MANAGER()->m_RoomEntities) {
+            if (!s_RoomEntity) {
+                continue;
+            }
+
             ZEntityRef s_RoomEntityRef;
             s_RoomEntity->GetID(s_RoomEntityRef);
 

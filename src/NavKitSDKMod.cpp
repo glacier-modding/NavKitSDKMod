@@ -154,6 +154,9 @@ DEFINE_PLUGIN_DETOUR(NavKitSDKMod, void, OnClearScene, ZEntitySceneContext* th, 
         m_EntityTree.reset();
         m_UnparentedEntitiesNode.reset();
         m_EntityTreeMap.clear();
+        m_BlueprintFactoryMap.clear();
+        m_TemplateFactoryMap.clear();
+        m_SubEntitySlots.clear();
     }
 
     m_Server.OnSceneClearing(p_FullyUnloadScene);
