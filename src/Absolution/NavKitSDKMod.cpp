@@ -270,6 +270,17 @@ std::string NavKitSDKMod::GetBlueprintEntityName(const uint64_t p_BlueprintId, c
     return s_It->second[p_Index].Name;
 }
 
+int32_t NavKitSDKMod::GetBlueprintEntityParent(const uint64_t p_BlueprintId, const int32_t p_Index) const {
+    std::scoped_lock s_Lock(m_BlueprintNamesMutex);
+    const auto s_It = m_BlueprintNames.find(p_BlueprintId);
+
+    if (s_It == m_BlueprintNames.end() || p_Index < 0 || static_cast<size_t>(p_Index) >= s_It->second.size()) {
+        return -1;
+    }
+
+    return s_It->second[p_Index].ParentIndex;
+}
+
 DEFINE_THISCALL_MOD_DETOUR(
     NavKitSDKMod, void, ZEntitySceneContext_CreateScene, ZEntitySceneContext* th, const ZString& p_StreamingState
 ) {

@@ -134,6 +134,14 @@ void NavKitServer::OnMessage(WebSocket* p_Socket, std::string_view p_Message) no
             }
         }
 
+        // A client that reads the meshes' hasCollision gets every mesh, marked. Versions before v1.7.0 don't know this
+        // key, so a client that must not mistake their meshes asks for the collidable ones too.
+        if (auto s_Result = s_JsonMsg["markCollision"]; s_Result.error() == simdjson::SUCCESS) {
+            if (s_Result.type() == simdjson::ondemand::json_type::boolean && bool(s_Result.get_bool())) {
+                s_OnlyCollidableMeshes = false;
+            }
+        }
+
         QueueRequest(s_ClientId, s_MessageId, [this, s_ClientId, s_OnlyCollidableMeshes] {
             m_Game.SendNavKitScene(s_OnlyCollidableMeshes, [this, s_ClientId](std::string p_Message) {
                 SendToClient(s_ClientId, std::move(p_Message));

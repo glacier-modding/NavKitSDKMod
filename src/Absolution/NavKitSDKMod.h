@@ -37,6 +37,8 @@ public:
     // The name of an entity of a template blueprint, as it was loaded, or an empty string when the blueprint was loaded
     // before the mod was.
     std::string GetBlueprintEntityName(uint64_t p_BlueprintId, int32_t p_Index) const;
+    // The index of the entity that an entity of a template blueprint is a child of, or -1 when that is not known.
+    int32_t GetBlueprintEntityParent(uint64_t p_BlueprintId, int32_t p_Index) const;
 
 private:
     void OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent);

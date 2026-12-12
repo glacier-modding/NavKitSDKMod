@@ -1,7 +1,12 @@
 #include "Absolution/AbsolutionScene.h"
 
+#include <array>
+#include <cstring>
 #include <format>
+#include <optional>
 #include <sstream>
+#include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <Glacier/ZModule.h>
@@ -50,6 +55,114 @@ namespace {
     ZEntitySceneContext* GetSceneContext() {
         return Globals::Hitman5Module ? Globals::Hitman5Module->m_pSceneContext : nullptr;
     }
+
+    // Reads a property of plain data, whose type is the size of T, into @p p_Value.
+    bool ReadProperty(const ZEntityRef p_Entity, const SPropertyData& p_Property, void* p_Value, const size_t p_Size) {
+        if (!p_Property.m_pInfo || !p_Property.m_pInfo->m_Type || !p_Property.m_pInfo->m_Type->pTypeInfo ||
+            p_Property.m_pInfo->m_Type->pTypeInfo->m_nTypeSize != p_Size) {
+            return false;
+        }
+
+        void* s_Address = reinterpret_cast<void*>(
+            reinterpret_cast<uintptr_t>(p_Entity.m_pEntityTypePtrPtr) + p_Property.m_nPropertyOffset
+        );
+
+        if ((p_Property.m_pInfo->m_Flags & E_HAS_GETTER_SETTER) != 0 && p_Property.m_pInfo->m_PropetyGetter) {
+            p_Property.m_pInfo->m_PropetyGetter(s_Address, p_Value, p_Property.m_pInfo->m_nExtraData);
+        }
+        else {
+            std::memcpy(p_Value, s_Address, p_Size);
+        }
+
+        return true;
+    }
+
+    template <typename T>
+    std::optional<T> ReadProperty(const ZEntityRef p_Entity, const std::string_view p_Name) {
+        const SPropertyData* s_Property =
+            (*p_Entity.m_pEntityTypePtrPtr)->GetPropertyData(hash::Crc32(p_Name.data(), p_Name.size()));
+        // Aligned, as a getter may write the value with vector instructions.
+        alignas(16) uint8_t s_Buffer[sizeof(T)] {};
+
+        if (!s_Property || !ReadProperty(p_Entity, *s_Property, s_Buffer, sizeof(T))) {
+            return std::nullopt;
+        }
+
+        T s_Value;
+        std::memcpy(static_cast<void*>(&s_Value), s_Buffer, sizeof(T));
+        return s_Value;
+    }
+
+    std::string WriteVector3Json(const SVector3& p_Value) {
+        return std::format(R"({{"x":{},"y":{},"z":{}}})", write_json(p_Value.x), write_json(p_Value.y), write_json(p_Value.z));
+    }
+
+    // ILightEntity.ELightType, which has the values it has in HITMAN 3.
+    constexpr std::array c_LightTypes = {
+        "LT_DIRECTIONAL", "LT_ENVIRONMENT", "LT_OMNI", "LT_SPOT", "LT_SQUARESPOT", "LT_CAPSULE",
+    };
+
+    // The value of a property as JSON, or empty for a type NavKit has no use for.
+    std::string WritePropertyValue(const ZEntityRef p_Entity, const SPropertyData& p_Property) {
+        const IType* s_Type = p_Property.m_pInfo->m_Type->pTypeInfo;
+        const std::string_view s_TypeName = s_Type->pszTypeName ? s_Type->pszTypeName : "";
+
+        if (s_Type->IsEnum()) {
+            int32_t s_Value = 0;
+
+            if (!ReadProperty(p_Entity, p_Property, &s_Value, sizeof(s_Value))) {
+                return {};
+            }
+
+            // The game has no names for an enum's values; a light's type is the only one that NavKit needs the name of.
+            if (s_TypeName == "ILightEntity.ELightType" && s_Value >= 0 &&
+                static_cast<size_t>(s_Value) < c_LightTypes.size()) {
+                return write_json(c_LightTypes[s_Value]);
+            }
+
+            return write_json(s_Value);
+        }
+
+        if (s_TypeName == "bool") {
+            bool s_Value = false;
+            return ReadProperty(p_Entity, p_Property, &s_Value, sizeof(s_Value)) ? write_json(s_Value) : std::string();
+        }
+
+        if (s_TypeName == "float32") {
+            float s_Value = 0;
+            return ReadProperty(p_Entity, p_Property, &s_Value, sizeof(s_Value)) ? write_json(s_Value) : std::string();
+        }
+
+        if (s_TypeName == "SVector2") {
+            std::array<float, 2> s_Value {};
+            return ReadProperty(p_Entity, p_Property, s_Value.data(), sizeof(s_Value))
+                ? std::format(R"({{"x":{},"y":{}}})", write_json(s_Value[0]), write_json(s_Value[1]))
+                : std::string();
+        }
+
+        if (s_TypeName == "SVector3") {
+            SVector3 s_Value;
+            return ReadProperty(p_Entity, p_Property, &s_Value, sizeof(s_Value)) ? WriteVector3Json(s_Value) : std::string();
+        }
+
+        if (s_TypeName == "SColorRGB") {
+            std::array<float, 3> s_Value {};
+            return ReadProperty(p_Entity, p_Property, s_Value.data(), sizeof(s_Value))
+                ? std::format(
+                    R"({{"r":{},"g":{},"b":{}}})", write_json(s_Value[0]), write_json(s_Value[1]), write_json(s_Value[2])
+                )
+                : std::string();
+        }
+
+        return {};
+    }
+
+    // The game has only the CRC32s of its properties' names. These are the light's that NavKit reads.
+    constexpr std::array c_LightProperties = {
+        "m_eLightType", "m_diffuseColor", "m_fDiffusePower", "m_vNearAttenuation", "m_vFarAttenuation",
+        "m_vAngularAttenuation", "m_fAspectXByY", "m_fCapsuleHeight", "m_vBoxSize", "m_bVisible", "m_bGIOnlyLight",
+        "m_bCutsceneLight", "m_bVolumetricOnlyLight",
+    };
 }
 
 void AbsolutionScene::Clear() {
@@ -104,7 +217,13 @@ void AbsolutionScene::Walk(const ZEntityRef p_Root, ZTemplateEntityBlueprintFact
         // The root of a template is the entity of the template that holds it, which was visited there, under the name
         // it is known by. Only the scene's root is visited as a root.
         if (i != static_cast<uint32_t>(p_Factory->m_rootEntityIndex) || p_Depth == 0) {
-            Visit(s_SubEntity, p_Factory, static_cast<int32_t>(i));
+            const int32_t s_Parent = Mod()->GetBlueprintEntityParent(
+                p_Factory->m_ridResource.GetID(), static_cast<int32_t>(i)
+            );
+            const ZEntityRef s_LogicalParent = s_Parent >= 0 && static_cast<uint32_t>(s_Parent) < s_Count
+                ? ZEntityRef(p_Factory->GetSubEntity(p_Root.m_pEntityTypePtrPtr, s_Parent))
+                : ZEntityRef();
+            Visit(s_SubEntity, p_Factory, static_cast<int32_t>(i), s_LogicalParent);
         }
 
         if (ZTemplateEntityBlueprintFactory* s_SubFactory = TemplateFactoryOf(p_Factory->GetBlueprintResource(i))) {
@@ -113,7 +232,10 @@ void AbsolutionScene::Walk(const ZEntityRef p_Root, ZTemplateEntityBlueprintFact
     }
 }
 
-void AbsolutionScene::Visit(const ZEntityRef p_Entity, const ZTemplateEntityBlueprintFactory* p_Factory, const int32_t p_Index) {
+void AbsolutionScene::Visit(
+    const ZEntityRef p_Entity, const ZTemplateEntityBlueprintFactory* p_Factory, const int32_t p_Index,
+    const ZEntityRef p_LogicalParent
+) {
     const uint64_t s_BlueprintId = p_Factory->m_ridResource.GetID();
     std::string s_Name = Mod()->GetBlueprintEntityName(s_BlueprintId, p_Index);
 
@@ -122,7 +244,7 @@ void AbsolutionScene::Visit(const ZEntityRef p_Entity, const ZTemplateEntityBlue
         s_Name = std::format("Entity {}", p_Index);
     }
 
-    m_Entities.push_back({p_Entity, s_BlueprintId, p_Index, std::move(s_Name)});
+    m_Entities.push_back({p_Entity, s_BlueprintId, p_Index, std::move(s_Name), p_LogicalParent});
 }
 
 std::string AbsolutionScene::EntityId(const Entity& p_Entity) {
@@ -166,10 +288,232 @@ std::vector<AbsolutionScene::Mesh> AbsolutionScene::FindMeshes() const {
         // Static collision is an aspect of the geometry entity.
         s_Mesh.IsCollidable =
             s_Entity.Ref.HasInterface("ZStaticPhysicsAspect") || s_Entity.Ref.HasInterface("IStaticPhysics");
+        s_Mesh.IsVisible = s_Geom->m_bVisible;
         s_Meshes.push_back(std::move(s_Mesh));
     }
 
     return s_Meshes;
+}
+
+std::vector<const AbsolutionScene::Entity*> AbsolutionScene::FindEntities(const std::string& p_TypeName) const {
+    std::vector<const Entity*> s_Found;
+    std::unordered_set<ZEntityType**> s_Seen;
+
+    for (const auto& s_Entity : m_Entities) {
+        if (s_Entity.Ref.HasInterface(p_TypeName) && s_Seen.insert(s_Entity.Ref.m_pEntityTypePtrPtr).second) {
+            s_Found.push_back(&s_Entity);
+        }
+    }
+
+    return s_Found;
+}
+
+AbsolutionScene::Rooms AbsolutionScene::FindRooms() const {
+    Rooms s_Rooms;
+
+    for (const Entity* s_Room : FindEntities("ZRoomEntity")) {
+        s_Rooms.Entities.emplace(s_Room->Ref.m_pEntityTypePtrPtr, s_Room);
+    }
+
+    for (const auto& s_Entity : m_Entities) {
+        if (s_Entity.LogicalParent.m_pEntityTypePtrPtr) {
+            s_Rooms.LogicalParents.emplace(s_Entity.Ref.m_pEntityTypePtrPtr, s_Entity.LogicalParent);
+        }
+    }
+
+    return s_Rooms;
+}
+
+const AbsolutionScene::Entity* AbsolutionScene::Rooms::Find(const ZEntityRef p_Room) const {
+    const auto s_Room = Entities.find(p_Room.m_pEntityTypePtrPtr);
+    return s_Room == Entities.end() ? nullptr : s_Room->second;
+}
+
+const AbsolutionScene::Entity* AbsolutionScene::Rooms::FindAround(const ZEntityRef p_Entity) const {
+    ZEntityRef s_Entity = p_Entity;
+
+    for (int i = 0; i < c_MaxDepth && s_Entity.m_pEntityTypePtrPtr; ++i) {
+        const auto* s_Spatial = s_Entity.QueryInterfacePtr<ZSpatialEntity>();
+        const ZEntityRef s_TransformParent = s_Spatial ? s_Spatial->m_transformParentID : ZEntityRef();
+
+        if (const Entity* s_Room = Find(s_TransformParent)) {
+            return s_Room;
+        }
+
+        const auto s_Logical = LogicalParents.find(s_Entity.m_pEntityTypePtrPtr);
+        const ZEntityRef s_LogicalParent = s_Logical == LogicalParents.end() ? ZEntityRef() : s_Logical->second;
+
+        if (const Entity* s_Room = Find(s_LogicalParent)) {
+            return s_Room;
+        }
+
+        s_Entity = s_TransformParent.m_pEntityTypePtrPtr ? s_TransformParent : s_LogicalParent;
+    }
+
+    return nullptr;
+}
+
+namespace {
+    DecomposedTransform WorldTransform(const ZEntityRef p_Entity) {
+        return p_Entity.QueryInterfacePtr<ZSpatialEntity>()->GetObjectToWorldMatrix().Decompose();
+    }
+
+    // "id", "name", "position" and "rotation", with a comma after them.
+    std::string WriteIdentityJson(const std::string& p_Id, const std::string& p_Name, const ZEntityRef p_Entity) {
+        const auto s_Transform = WorldTransform(p_Entity);
+        const auto& s_Quat = s_Transform.m_Quaternion.m;
+        return std::format(
+            R"("id":{},"name":{},"position":{},"rotation":{{"x":{},"y":{},"z":{},"w":{}}},)", write_json(p_Id),
+            write_json(p_Name), WriteVector3Json(s_Transform.m_Position), write_json(s_Quat.x), write_json(s_Quat.y),
+            write_json(s_Quat.z), write_json(s_Quat.w)
+        );
+    }
+}
+
+std::vector<std::string> AbsolutionScene::WriteLights() const {
+    std::vector<std::string> s_Lights;
+
+    for (const Entity* s_Entity : FindEntities("ZLightEntity")) {
+        const auto* s_Spatial = s_Entity->Ref.QueryInterfacePtr<ZSpatialEntity>();
+
+        if (!s_Spatial) {
+            continue;
+        }
+
+        ZEntityType* s_Type = *s_Entity->Ref.m_pEntityTypePtrPtr;
+        const SMatrix s_Matrix = s_Spatial->GetObjectToWorldMatrix();
+        std::ostringstream s_Stream;
+        s_Stream << R"({"id":)" << write_json(EntityId(*s_Entity)) << R"(,"name":)" << write_json(s_Entity->Name)
+            << R"(,"transform":{"x":)" << WriteVector3Json(SVector3(s_Matrix.XAxis.x, s_Matrix.XAxis.y, s_Matrix.XAxis.z))
+            << R"(,"y":)" << WriteVector3Json(SVector3(s_Matrix.YAxis.x, s_Matrix.YAxis.y, s_Matrix.YAxis.z))
+            << R"(,"z":)" << WriteVector3Json(SVector3(s_Matrix.ZAxis.x, s_Matrix.ZAxis.y, s_Matrix.ZAxis.z))
+            << R"(,"t":)" << WriteVector3Json(SVector3(s_Matrix.Trans.x, s_Matrix.Trans.y, s_Matrix.Trans.z))
+            << R"(},"properties":{)";
+        bool s_First = true;
+
+        for (const std::string_view s_Name : c_LightProperties) {
+            const SPropertyData* s_Property = s_Type->GetPropertyData(hash::Crc32(s_Name.data(), s_Name.size()));
+            const std::string s_Value = s_Property && s_Property->m_pInfo && s_Property->m_pInfo->m_Type &&
+                s_Property->m_pInfo->m_Type->pTypeInfo ? WritePropertyValue(s_Entity->Ref, *s_Property) : std::string();
+
+            if (s_Value.empty()) {
+                continue;
+            }
+
+            s_Stream << (s_First ? "" : ",") << write_json(s_Name) << R"(:{"type":)"
+                << write_json(s_Property->m_pInfo->m_Type->pTypeInfo->pszTypeName) << R"(,"data":)" << s_Value << "}";
+            s_First = false;
+        }
+
+        s_Stream << "}}";
+        s_Lights.push_back(s_Stream.str());
+    }
+
+    return s_Lights;
+}
+
+std::vector<std::string> AbsolutionScene::WriteRooms() const {
+    std::vector<std::string> s_Rooms;
+
+    for (const Entity* s_Entity : FindEntities("ZRoomEntity")) {
+        const auto s_Min = ReadProperty<SVector3>(s_Entity->Ref, "m_vRoomMin");
+        const auto s_Max = ReadProperty<SVector3>(s_Entity->Ref, "m_vRoomMax");
+
+        if (!s_Min || !s_Max || !s_Entity->Ref.QueryInterfacePtr<ZSpatialEntity>()) {
+            continue;
+        }
+
+        const auto s_IsOutside = ReadProperty<bool>(s_Entity->Ref, "m_bOutside");
+
+        s_Rooms.push_back(
+            "{" + WriteIdentityJson(EntityId(*s_Entity), s_Entity->Name, s_Entity->Ref) +
+            (s_IsOutside ? R"("isOutside":)" + write_json(*s_IsOutside) + "," : std::string()) +
+            R"("roomExtentMin":{"type":"SVector3","data":)" + WriteVector3Json(*s_Min) +
+            R"(},"roomExtentMax":{"type":"SVector3","data":)" + WriteVector3Json(*s_Max) + "}}"
+        );
+    }
+
+    return s_Rooms;
+}
+
+// The boxes that add to a room (ZRoomIncludeEntity) or cut from it (ZRoomExcludeEntity), each a child of its room.
+std::vector<std::string> AbsolutionScene::WriteRoomVolumes() const {
+    const Rooms s_Rooms = FindRooms();
+    std::vector<std::string> s_Volumes;
+
+    for (const bool s_IsInclude : {true, false}) {
+        for (const Entity* s_Entity : FindEntities(s_IsInclude ? "ZRoomIncludeEntity" : "ZRoomExcludeEntity")) {
+            const auto s_Size = ReadProperty<SVector3>(s_Entity->Ref, "m_vGlobalSize");
+
+            if (!s_Size || !s_Entity->Ref.QueryInterfacePtr<ZSpatialEntity>()) {
+                continue;
+            }
+
+            const Entity* s_Room = s_Rooms.FindAround(s_Entity->Ref);
+
+            if (!s_Room) {
+                continue;
+            }
+
+            s_Volumes.push_back(
+                "{" + WriteIdentityJson(EntityId(*s_Entity), s_Entity->Name, s_Entity->Ref) + R"("room":)" +
+                write_json(EntityId(*s_Room)) + R"(,"isInclude":)" + write_json(s_IsInclude) + R"(,"size":)" +
+                WriteVector3Json(*s_Size) + "}"
+            );
+        }
+    }
+
+    return s_Volumes;
+}
+
+std::vector<std::string> AbsolutionScene::WriteGates() const {
+    const Rooms s_Rooms = FindRooms();
+    std::vector<std::string> s_Gates;
+
+    for (const Entity* s_Entity : FindEntities("ZGateEntity")) {
+        auto* s_Spatial = s_Entity->Ref.QueryInterfacePtr<ZSpatialEntity>();
+
+        if (!s_Spatial) {
+            continue;
+        }
+
+        const float4 s_Center = s_Spatial->GetLocalCenter();
+        const float4 s_HalfSize = s_Spatial->GetLocalHalfSize();
+        std::ostringstream s_Stream;
+        s_Stream << "{" << WriteIdentityJson(EntityId(*s_Entity), s_Entity->Name, s_Entity->Ref) << R"("bboxCenter":)"
+            << WriteVector3Json(SVector3(s_Center.x, s_Center.y, s_Center.z)) << R"(,"bboxHalfSize":)"
+            << WriteVector3Json(SVector3(s_HalfSize.x, s_HalfSize.y, s_HalfSize.z));
+
+        for (const std::string s_Side : {"Left", "Right"}) {
+            if (const auto s_Room = ReadProperty<ZEntityRef>(s_Entity->Ref, "m_Room" + s_Side)) {
+                if (const Entity* s_RoomEntity = s_Rooms.Find(*s_Room)) {
+                    s_Stream << ",\"room" << s_Side << "\":" << write_json(EntityId(*s_RoomEntity));
+                }
+            }
+
+            if (const auto s_Angles = ReadProperty<SVector2>(s_Entity->Ref, "m_v" + s_Side + "FadeAngles")) {
+                s_Stream << ",\"fadeAngles" << s_Side << R"(":{"x":)" << write_json(s_Angles->x) << R"(,"y":)"
+                    << write_json(s_Angles->y) << "}";
+            }
+
+            if (const auto s_Length = ReadProperty<float>(s_Entity->Ref, "m_f" + s_Side + "FadeLength")) {
+                s_Stream << ",\"fadeLength" << s_Side << "\":" << write_json(*s_Length);
+            }
+
+            if (const auto s_Start = ReadProperty<float>(s_Entity->Ref, "m_f" + s_Side + "FadeStart")) {
+                s_Stream << ",\"fadeStart" << s_Side << "\":" << write_json(*s_Start);
+            }
+        }
+
+        if (const auto s_DisableCulling = ReadProperty<bool>(s_Entity->Ref, "m_bDisableCulling")) {
+            s_Stream << R"(,"disableCulling":)" << write_json(*s_DisableCulling);
+        }
+
+        s_Stream << "}";
+        s_Gates.push_back(s_Stream.str());
+    }
+
+    return s_Gates;
 }
 
 std::string AbsolutionScene::WriteEntityJson(
@@ -217,6 +561,7 @@ void AbsolutionScene::Send(
 
     p_Send(std::string(R"({"version":1,"game":)") + write_json(c_NavKitGameId) + R"(,"meshes":[)");
 
+    const Rooms s_Rooms = FindRooms();
     constexpr size_t c_BatchSize = 500;
     std::ostringstream s_Batch;
     size_t s_InBatch = 0;
@@ -249,12 +594,25 @@ void AbsolutionScene::Send(
             s_Batch << ",";
         }
 
-        // Absolution has no ALOC collision resources and no rooms that NavKit uses.
+        // Absolution has no ALOC collision resources: the physics aspect of a mesh makes its collision from the PRIM.
         s_Batch << "{" << write_json("alocHash") << ":" << write_json("") << ",";
+
+        if (s_CollidableCount > 0) {
+            s_Batch << write_json("hasCollision") << ":" << write_json(s_Mesh.IsCollidable) << ",";
+        }
+
         s_Batch << write_json("primHash") << ":" << write_json(s_Mesh.PrimResource) << ",";
-        s_Batch << write_json("roomName") << ":" << write_json("") << ",";
+        // Named as HITMAN 3's are, with the ID at the end.
+        const Entity* s_Room = s_Rooms.FindAround(s_Entity.Ref);
+        s_Batch << write_json("roomName") << ":"
+            << write_json(s_Room ? std::format("{} ({})", s_Room->Name, EntityId(*s_Room)) : std::string()) << ",";
         s_Batch << write_json("roomFolderName") << ":" << write_json("") << ",";
         s_Batch << write_json("isWater") << ":false,";
+
+        if (!s_Mesh.IsVisible) {
+            s_Batch << write_json("visible") << ":false,";
+        }
+
         s_Batch << write_json("entity") << ":"
             << WriteEntityJson(EntityId(s_Entity), s_Entity.Name, s_Mesh.Position, s_Mesh.Rotation, s_Mesh.Scale);
         s_Batch << "}";
@@ -272,9 +630,22 @@ void AbsolutionScene::Send(
         p_Send(i == 0 ? p_SeedPoints[i] : "," + p_SeedPoints[i]);
     }
 
+    const auto s_SendList = [&](const std::string& p_Key, const std::vector<std::string>& p_Items) {
+        p_Send(std::format("],\"{}\":[", p_Key));
+
+        for (size_t i = 0; i < p_Items.size(); ++i) {
+            p_Send(i == 0 ? p_Items[i] : "," + p_Items[i]);
+        }
+    };
+
+    s_SendList("gates", WriteGates());
+    s_SendList("rooms", WriteRooms());
+    s_SendList("roomVolumes", WriteRoomVolumes());
+    s_SendList("lights", WriteLights());
+
     // The sections of HITMAN 3's scene that Absolution has no entities for, so the scene has the same shape.
     for (const char* s_Key : {
-             "gates", "rooms", "roomVolumes", "aiAreaWorld", "aiArea", "volumeBoxes", "volumeSpheres",
+             "aiAreaWorld", "aiArea", "volumeBoxes", "volumeSpheres",
              "volumeShapes", "mapSpaceConfigs", "uiControls", "scatters", "voxelSpaces", "backdrops", "crowds", "matis",
              "primMatis"
          }) {

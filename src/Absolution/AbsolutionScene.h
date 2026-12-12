@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <Glacier/ZEntity.h>
@@ -27,6 +28,19 @@ public:
         uint64_t BlueprintId;
         int32_t Index;
         std::string Name;
+        // The entity it is a child of in its blueprint, or null when that is not known.
+        ZEntityRef LogicalParent;
+    };
+
+    // The rooms, and what it takes to find the one that an entity is in.
+    struct Rooms {
+        std::unordered_map<ZEntityType**, const Entity*> Entities;
+        std::unordered_map<ZEntityType**, ZEntityRef> LogicalParents;
+
+        // The room that @p p_Room refers to, or null when it is none.
+        const Entity* Find(ZEntityRef p_Room) const;
+        // The room that @p p_Entity is a child of, or a child of a child of, or null when it is in none.
+        const Entity* FindAround(ZEntityRef p_Entity) const;
     };
 
     struct Mesh {
@@ -36,6 +50,7 @@ public:
         SVector4 Rotation;
         SVector3 Scale;
         bool IsCollidable;
+        bool IsVisible;
     };
 
     // Runs on the update thread.
@@ -57,8 +72,18 @@ public:
 
 private:
     void Walk(ZEntityRef p_Root, ZTemplateEntityBlueprintFactory* p_Factory, int p_Depth);
-    void Visit(ZEntityRef p_Entity, const ZTemplateEntityBlueprintFactory* p_Factory, int32_t p_Index);
+    void Visit(
+        ZEntityRef p_Entity, const ZTemplateEntityBlueprintFactory* p_Factory, int32_t p_Index, ZEntityRef p_LogicalParent
+    );
     std::vector<Mesh> FindMeshes() const;
+    // The entities of the type @p p_TypeName, each once, though a template's root can be in the tree twice.
+    std::vector<const Entity*> FindEntities(const std::string& p_TypeName) const;
+    Rooms FindRooms() const;
+
+    std::vector<std::string> WriteLights() const;
+    std::vector<std::string> WriteRooms() const;
+    std::vector<std::string> WriteRoomVolumes() const;
+    std::vector<std::string> WriteGates() const;
 
     static std::string EntityId(const Entity& p_Entity);
 
