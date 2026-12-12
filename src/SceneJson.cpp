@@ -145,6 +145,7 @@ void SceneJson::SendNavKitScene(const bool p_OnlyCollidableMeshes, const INavKit
             s_SendList(
                 "voxelSpaces", WriteVoxelSpacesJson(Plugin()->FindEntitiesByType("ZVoxelSpaceEntity", "004F55370A76C8D1"))
             );
+            s_SendList("lights", WriteLightsJson(Plugin()->FindEntitiesByType("ZLightEntity", "00119FD1EA6695E5")));
             s_SendList("backdrops", s_Backdrops);
             s_SendList("crowds", s_CrowdsJson.Crowds);
 
@@ -1001,6 +1002,26 @@ namespace {
 
 // The ZVoxelSpaceEntity entities: boxes of air that flying agents such as drones find their way through, with the VOXL
 // resource that holds the octree of that air. NavKit draws the VOXLs in the box and builds new ones from the GLB.
+std::vector<std::string> SceneJson::WriteLightsJson(const SceneEntities& p_LightEntities) {
+    std::vector<std::string> s_Lights;
+
+    // Each light with all its properties, as their names and types differ between the games: NavKit reads the ones it
+    // knows, such as m_eLightType, m_diffuseColor and m_fDiffusePower, to light the scene it draws.
+    for (const auto& s_Entity : p_LightEntities | std::views::elements<2>) {
+        std::ostringstream s_Stream;
+        s_Stream << "{";
+        WriteEntityIdentity(s_Stream, s_Entity);
+        s_Stream << write_json("transform") << ":";
+        WriteWorldMatrix(s_Stream, s_Entity);
+        s_Stream << "," << write_json("properties") << ":";
+        WriteEntityProperties(s_Stream, s_Entity);
+        s_Stream << "}";
+        s_Lights.push_back(s_Stream.str());
+    }
+
+    return s_Lights;
+}
+
 std::vector<std::string> SceneJson::WriteVoxelSpacesJson(const SceneEntities& p_VoxelSpaceEntities) {
     std::vector<std::string> s_VoxelSpaces;
 
@@ -1453,8 +1474,13 @@ void SceneJson::WriteEntityDetails(std::ostream& p_Stream, ZEntityRef p_Entity) 
         }
     }
 
-    // Write properties.
-    p_Stream << write_json("properties") << ":" << "{";
+    p_Stream << write_json("properties") << ":";
+    WriteEntityProperties(p_Stream, p_Entity);
+    p_Stream << "}";
+}
+
+void SceneJson::WriteEntityProperties(std::ostream& p_Stream, ZEntityRef p_Entity) {
+    p_Stream << "{";
 
     const auto s_EntityType = p_Entity->GetType();
     bool s_FirstProperty = true;
@@ -1481,8 +1507,6 @@ void SceneJson::WriteEntityDetails(std::ostream& p_Stream, ZEntityRef p_Entity) 
             WriteProperty(p_Stream, p_Entity, s_Property);
         }
     }
-
-    p_Stream << "}";
 
     p_Stream << "}";
 }

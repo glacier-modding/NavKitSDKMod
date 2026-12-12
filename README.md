@@ -42,7 +42,7 @@ The mod runs a WebSocket server on `ws://127.0.0.1:62858` (62858 is a phoneword 
 | `{"type":"rebuildEntityTree"}` | `{"type":"entityTreeRebuilt"}` |
 | `{"type":"getHitmanEntity"}` | `{"type":"hitmanEntity","entity":{...}}`, or an `error` when no mission is running |
 
-`game` is `HM3` (HITMAN 3), `KNT` (007 First Light) or `HMA` (Hitman: Absolution). The scene JSON has the same `game`. The mod also sends `sceneLoading` and `sceneClearing` events to every connected client. With `onlyCollidable` set to `false`, the scene also has the meshes without collision.
+`game` is `HM3` (HITMAN 3), `KNT` (007 First Light) or `HMA` (Hitman: Absolution). The scene JSON has the same `game`. The mod also sends `sceneLoading` and `sceneClearing` events to every connected client. With `onlyCollidable` set to `false`, the scene also has the meshes without collision. Its `lights` are the scene's `ZLightEntity`s, each with its world `transform` and all its `properties`, which NavKit lights the scene with.
 
 ## Building
 
