@@ -146,6 +146,7 @@ void SceneJson::SendNavKitScene(const bool p_OnlyCollidableMeshes, const INavKit
                 "voxelSpaces", WriteVoxelSpacesJson(Plugin()->FindEntitiesByType("ZVoxelSpaceEntity", "004F55370A76C8D1"))
             );
             s_SendList("lights", WriteLightsJson(Plugin()->FindEntitiesByType("ZLightEntity", "00119FD1EA6695E5")));
+            s_SendList("terrains", WriteTerrainsJson(Plugin()->FindEntitiesByType("ZTerrainEntity", "00094AB2EBD7007C")));
             s_SendList("backdrops", s_Backdrops);
             s_SendList("crowds", s_CrowdsJson.Crowds);
 
@@ -713,6 +714,27 @@ namespace {
         return std::format("{:08X}{:08X}", s_Rid.m_IDHigh, s_Rid.m_IDLow);
     }
 
+    // The value of a property whose type is named p_TypeName, for the types that the mod SDK has no class of. Null when
+    // the property is of another type; the value lives as long as p_Value, which is to be read as bool, as ZVariant
+    // needs a type the game has registered; the property's own type replaces that.
+    const void* FindValueOfType(const ZObjectRef& p_Value, const std::string_view p_TypeName, const size_t p_Size) {
+        const IType* s_Type = p_Value.IsEmpty() ? nullptr : TypeInfoOf(p_Value);
+
+        if (!s_Type || !s_Type->pszTypeName || s_Type->pszTypeName != p_TypeName || s_Type->m_nTypeSize != p_Size) {
+            return nullptr;
+        }
+
+        return p_Value.GetData();
+    }
+
+    // The metres between the points of a terrain of the TerrainTypes.ETerrainTessellation in the property, whose values
+    // are 0.25 m and each twice the one before. 0 when the property has none.
+    double ReadTerrainPointDistance(const ZEntityRef p_Entity, const std::string_view p_Name) {
+        const auto s_Value = p_Entity.GetProperty<bool>(ZString(p_Name));
+        const void* s_Data = FindValueOfType(s_Value, "TerrainTypes.ETerrainTessellation", sizeof(int8_t));
+        return s_Data ? 0.25 * (1 << *static_cast<const uint8_t*>(s_Data)) : 0.0;
+    }
+
     template <typename T>
     T ReadProperty(const ZEntityRef p_Entity, const std::string_view p_Name, const T& p_Default) {
         const auto s_Value = p_Entity.GetProperty<T>(ZString(p_Name));
@@ -1020,6 +1042,48 @@ std::vector<std::string> SceneJson::WriteLightsJson(const SceneEntities& p_Light
     }
 
     return s_Lights;
+}
+
+std::vector<std::string> SceneJson::WriteTerrainsJson(const SceneEntities& p_TerrainEntities) {
+    std::vector<std::string> s_Terrains;
+
+    // 007 First Light's landscapes, which are no meshes: their heights are in the TDPKs that their TDAT lists. HITMAN 3
+    // has none.
+    for (const auto& s_Entity : p_TerrainEntities | std::views::elements<2>) {
+        std::string s_TerrainData = ReadResourceHash(s_Entity, "m_ResourceID");
+
+        if (s_TerrainData.empty()) {
+            const auto s_Value = s_Entity.GetProperty<bool>("m_ResourceID");
+
+            if (const void* s_Data = FindValueOfType(s_Value, "ZRuntimeResourceID", sizeof(ZRuntimeResourceID))) {
+                const auto* s_Rid = static_cast<const ZRuntimeResourceID*>(s_Data);
+                s_TerrainData = std::format("{:08X}{:08X}", s_Rid->m_IDHigh, s_Rid->m_IDLow);
+            }
+        }
+
+        const auto s_Collision = s_Entity.GetProperty<bool>("m_eCollisionStrategy");
+        const void* s_Strategy = FindValueOfType(s_Collision, "TerrainTypes.ECollisionStrategy", sizeof(int8_t));
+
+        std::ostringstream s_Stream;
+        s_Stream << "{";
+        WriteEntityIdentity(s_Stream, s_Entity);
+        s_Stream << write_json("transform") << ":";
+        WriteWorldMatrix(s_Stream, s_Entity);
+        s_Stream << "," << write_json("terrainData") << ":" << write_json(s_TerrainData);
+        s_Stream << "," << write_json("chunksX") << ":" << ReadProperty<uint32>(s_Entity, "m_nNumChunksX", 1);
+        s_Stream << "," << write_json("chunksY") << ":" << ReadProperty<uint32>(s_Entity, "m_nNumChunksY", 1);
+        s_Stream << "," << write_json("pointDistance") << ":"
+            << ReadTerrainPointDistance(s_Entity, "m_eTessellation");
+        s_Stream << "," << write_json("collisionPointDistance") << ":"
+            << ReadTerrainPointDistance(s_Entity, "m_ePhysicsTess");
+        // 0 is CS_NO_COLLISION.
+        s_Stream << "," << write_json("hasCollision") << ":"
+            << (s_Strategy && *static_cast<const int8_t*>(s_Strategy) != 0 ? "true" : "false");
+        s_Stream << "}";
+        s_Terrains.push_back(s_Stream.str());
+    }
+
+    return s_Terrains;
 }
 
 std::vector<std::string> SceneJson::WriteVoxelSpacesJson(const SceneEntities& p_VoxelSpaceEntities) {
