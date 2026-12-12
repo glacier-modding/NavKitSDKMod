@@ -27,6 +27,11 @@ NavKitServer::NavKitServer(INavKitGame& p_Game) : m_Game(p_Game) {
                 "/*", {
                     .compression = uWS::DISABLED,
                     .maxPayloadLength = 100 * 1024 * 1024,
+                    // A scene's last parts are sent in one pass of the loop, faster than NavKit reads them, and uWS
+                    // drops what is sent past this much unsent data: 64 KB by default, which a scene with every mesh
+                    // passes, losing its end. So it may buffer a whole scene.
+                    .maxBackpressure = 1024 * 1024 * 1024,
+                    .closeOnBackpressureLimit = false,
                     .open = [this](WebSocket* p_Socket) {
                         Logger::Debug("[NavKitSDKMod] New NavKit connection established.");
 
@@ -179,7 +184,12 @@ void NavKitServer::DeferToClient(const std::string& p_ClientId, std::function<vo
 
 void NavKitServer::SendToClient(const std::string& p_ClientId, std::string p_Message) {
     DeferToClient(p_ClientId, [p_Message = std::move(p_Message)](WebSocket* p_Socket) {
-        p_Socket->send(p_Message, uWS::OpCode::TEXT);
+        if (p_Socket->send(p_Message, uWS::OpCode::TEXT) == WebSocket::DROPPED) {
+            Logger::Error(
+                "[NavKitSDKMod] Dropped a {} byte message to NavKit: {} bytes were still waiting to be sent.",
+                p_Message.size(), p_Socket->getBufferedAmount()
+            );
+        }
     });
 }
 
