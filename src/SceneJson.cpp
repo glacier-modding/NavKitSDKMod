@@ -132,6 +132,7 @@ void SceneJson::SendNavKitScene(const bool p_OnlyCollidableMeshes, const INavKit
             s_SendEntities("pfSeedPoints", Plugin()->FindEntitiesByType("ZPFSeedPoint", "00280B8C4462FAC8"));
             s_SendEntities("gates", Plugin()->FindEntitiesByType("ZGateEntity", "00D78DDF8301DF97"));
             s_SendEntities("rooms", Plugin()->FindEntitiesByType("ZRoomEntity", "0071E63EC98496FE"));
+            s_SendList("roomVolumes", WriteRoomVolumesJson());
             s_SendEntities("aiAreaWorld", Plugin()->FindEntitiesByType("ZAIAreaWorldEntity", "00D23EE76CC1735F"));
             s_SendEntities("aiArea", Plugin()->FindEntitiesByType("ZAIAreaEntity", "000F13E2D42C882E"));
             s_SendEntities("volumeBoxes", s_VolumeBoxEntities);
@@ -1258,6 +1259,7 @@ void SceneJson::WriteEntityTransforms(std::ostream& p_Stream, Quat p_Quat, ZEnti
         p_Stream << ",";
         p_Stream << write_json("bboxHalfSize") << ":";
         WriteVector3(p_Stream, s_Gate->m_vHalfSize.x, s_Gate->m_vHalfSize.y, s_Gate->m_vHalfSize.z);
+        WriteGateRooms(p_Stream, *s_Gate);
     }
     //Same for the AIAreas
     auto* s_AiArea = p_Entity.QueryInterface<ZAIAreaEntity>();
@@ -1346,6 +1348,88 @@ void SceneJson::WriteEntityTransforms(std::ostream& p_Stream, Quat p_Quat, ZEnti
     }
 
     p_Stream << "}";
+}
+
+// The rooms a gate connects, by their IDs, and how it fades what is seen through it.
+void SceneJson::WriteGateRooms(std::ostream& p_Stream, const ZGateEntity& p_Gate) {
+    const auto s_WriteSide = [&](
+        const std::string& p_Side, const TEntityRef<IRoomEntity>& p_Room, const SVector2& p_FadeAngles,
+        const float32 p_FadeLength, const float32 p_FadeStart
+    ) {
+        if (p_Room.m_entityRef) {
+            p_Stream << "," << write_json("room" + p_Side) << ":" << write_json(
+                std::format("{:016x}", p_Room.m_entityRef->GetType()->m_nEntityID)
+            );
+        }
+
+        p_Stream << "," << write_json("fadeAngles" + p_Side) << ":{";
+        p_Stream << write_json("x") << ":" << write_json(p_FadeAngles.x) << ",";
+        p_Stream << write_json("y") << ":" << write_json(p_FadeAngles.y) << "}";
+        p_Stream << "," << write_json("fadeLength" + p_Side) << ":" << write_json(p_FadeLength);
+        p_Stream << "," << write_json("fadeStart" + p_Side) << ":" << write_json(p_FadeStart);
+    };
+
+    s_WriteSide(
+        "Left", p_Gate.m_RoomLeft, p_Gate.m_vLeftFadeAngles, p_Gate.m_fLeftFadeLength, p_Gate.m_fLeftFadeStart
+    );
+    s_WriteSide(
+        "Right", p_Gate.m_RoomRight, p_Gate.m_vRightFadeAngles, p_Gate.m_fRightFadeLength, p_Gate.m_fRightFadeStart
+    );
+
+    p_Stream << "," << write_json("disableCulling") << ":" << write_json(p_Gate.m_bDisableCulling);
+}
+
+// The boxes that add to a room (ZRoomIncludeEntity) or cut from it (ZRoomExcludeEntity), each with its room's ID.
+std::vector<std::string> SceneJson::WriteRoomVolumesJson() {
+    std::vector<std::string> s_Volumes;
+
+    for (const bool s_IsInclude : { true, false }) {
+        const std::string s_Type = s_IsInclude ? "ZRoomIncludeEntity" : "ZRoomExcludeEntity";
+
+        for (const auto& [s_Hashes, s_Quat, s_Entity] : Plugin()->FindEntitiesByType(s_Type, "")) {
+            const auto s_Spatial = s_Entity.QueryInterface<ZSpatialEntity>();
+
+            if (!s_Spatial) {
+                continue;
+            }
+
+            // A volume belongs to the room it is a child of.
+            ZEntityRef s_Room = s_Spatial->m_eidParent.m_entityRef;
+
+            if (!s_Room || !s_Room.QueryInterface<ZRoomEntity>()) {
+                s_Room = s_Entity.GetLogicalParent();
+            }
+
+            while (s_Room && !s_Room.QueryInterface<ZRoomEntity>()) {
+                s_Room = s_Room.GetLogicalParent();
+            }
+
+            if (!s_Room) {
+                continue;
+            }
+
+            const auto s_Position = s_Spatial->GetObjectToWorldMatrix().Decompose().Position;
+            std::ostringstream s_Stream;
+            s_Stream << "{";
+            WriteEntityIdentity(s_Stream, s_Entity);
+            s_Stream << write_json("room") << ":" << write_json(
+                std::format("{:016x}", s_Room->GetType()->m_nEntityID)
+            ) << ",";
+            s_Stream << write_json("isInclude") << ":" << write_json(s_IsInclude) << ",";
+            s_Stream << write_json("position") << ":";
+            WriteVector3(s_Stream, s_Position.x, s_Position.y, s_Position.z);
+            s_Stream << "," << write_json("rotation") << ":";
+            WriteQuat(s_Stream, s_Quat.m.x, s_Quat.m.y, s_Quat.m.z, s_Quat.m.w);
+            s_Stream << "," << write_json("size") << ":";
+            WriteTypedProperty<SVector3>(s_Stream, s_Entity, "m_vGlobalSize", [&](const SVector3& p_Size) {
+                WriteSVector3(s_Stream, p_Size);
+            });
+            s_Stream << "}";
+            s_Volumes.push_back(s_Stream.str());
+        }
+    }
+
+    return s_Volumes;
 }
 
 // The horizontal extent of a ZUIMapSpaceConfig: of its inclusion volumes and of the outlines of the map markers it

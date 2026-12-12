@@ -57,6 +57,8 @@ private:
     );
     static void WriteVolume(std::ostream& p_Stream, ZEntityRef p_Volume);
     static void WriteControlPoints(std::ostream& p_Stream, ZEntityRef p_Entity);
+    static void WriteGateRooms(std::ostream& p_Stream, const ZGateEntity& p_Gate);
+    static std::vector<std::string> WriteRoomVolumesJson();
     static void WriteMapSpaceBounds(std::ostream& p_Stream, ZEntityRef p_Config);
     static void WriteWorldMatrix(std::ostream& p_Stream, ZEntityRef p_Entity);
     static void WriteSVector3(std::ostream& p_Stream, const SVector3& p_Vector);
