@@ -1,5 +1,6 @@
 #include "Absolution/AbsolutionScene.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <format>
@@ -378,6 +379,16 @@ namespace {
         return p_Entity.QueryInterfacePtr<ZSpatialEntity>()->GetObjectToWorldMatrix().Decompose();
     }
 
+    std::string WriteMatrixJson(const SMatrix& p_Matrix) {
+        return std::format(
+            R"({{"x":{},"y":{},"z":{},"t":{}}})",
+            WriteVector3Json(SVector3(p_Matrix.XAxis.x, p_Matrix.XAxis.y, p_Matrix.XAxis.z)),
+            WriteVector3Json(SVector3(p_Matrix.YAxis.x, p_Matrix.YAxis.y, p_Matrix.YAxis.z)),
+            WriteVector3Json(SVector3(p_Matrix.ZAxis.x, p_Matrix.ZAxis.y, p_Matrix.ZAxis.z)),
+            WriteVector3Json(SVector3(p_Matrix.Trans.x, p_Matrix.Trans.y, p_Matrix.Trans.z))
+        );
+    }
+
     // "id", "name", "position" and "rotation", with a comma after them.
     std::string WriteIdentityJson(const std::string& p_Id, const std::string& p_Name, const ZEntityRef p_Entity) {
         const auto s_Transform = WorldTransform(p_Entity);
@@ -401,14 +412,9 @@ std::vector<std::string> AbsolutionScene::WriteLights() const {
         }
 
         ZEntityType* s_Type = *s_Entity->Ref.m_pEntityTypePtrPtr;
-        const SMatrix s_Matrix = s_Spatial->GetObjectToWorldMatrix();
         std::ostringstream s_Stream;
         s_Stream << R"({"id":)" << write_json(EntityId(*s_Entity)) << R"(,"name":)" << write_json(s_Entity->Name)
-            << R"(,"transform":{"x":)" << WriteVector3Json(SVector3(s_Matrix.XAxis.x, s_Matrix.XAxis.y, s_Matrix.XAxis.z))
-            << R"(,"y":)" << WriteVector3Json(SVector3(s_Matrix.YAxis.x, s_Matrix.YAxis.y, s_Matrix.YAxis.z))
-            << R"(,"z":)" << WriteVector3Json(SVector3(s_Matrix.ZAxis.x, s_Matrix.ZAxis.y, s_Matrix.ZAxis.z))
-            << R"(,"t":)" << WriteVector3Json(SVector3(s_Matrix.Trans.x, s_Matrix.Trans.y, s_Matrix.Trans.z))
-            << R"(},"properties":{)";
+            << R"(,"transform":)" << WriteMatrixJson(s_Spatial->GetObjectToWorldMatrix()) << R"(,"properties":{)";
         bool s_First = true;
 
         for (const std::string_view s_Name : c_LightProperties) {
@@ -534,6 +540,197 @@ std::vector<std::string> AbsolutionScene::WriteGates() const {
     }
 
     return s_Gates;
+}
+
+// The crowds as HITMAN 3's are sent, as both games' crowds have the same properties, but for the size of the crowd, the
+// share of it that stands still and its actors, which HITMAN 3's crowds have elsewhere.
+AbsolutionScene::Crowds AbsolutionScene::WriteCrowds() const {
+    Crowds s_Result;
+    std::unordered_map<ZEntityType**, const Entity*> s_EntitiesByRef;
+
+    for (const auto& s_Entity : m_Entities) {
+        s_EntitiesByRef.emplace(s_Entity.Ref.m_pEntityTypePtrPtr, &s_Entity);
+    }
+
+    const auto s_IdOf = [&](const ZEntityRef p_Entity) {
+        const auto s_Entity = s_EntitiesByRef.find(p_Entity.m_pEntityTypePtrPtr);
+        return s_Entity == s_EntitiesByRef.end() ? std::string() : EntityId(*s_Entity->second);
+    };
+
+    const auto s_NameOf = [&](const ZEntityRef p_Entity) {
+        const auto s_Entity = s_EntitiesByRef.find(p_Entity.m_pEntityTypePtrPtr);
+        return s_Entity == s_EntitiesByRef.end() ? std::string() : s_Entity->second->Name;
+    };
+
+    // A box as its entity with its size as the scale, or empty when the entity is not a box.
+    const auto s_WriteBox = [&](const ZEntityRef p_Box) -> std::string {
+        if (!p_Box.m_pEntityTypePtrPtr || !p_Box.QueryInterfacePtr<ZSpatialEntity>()) {
+            return {};
+        }
+
+        const auto s_Size = ReadProperty<SVector3>(p_Box, "m_vGlobalSize");
+
+        if (!s_Size) {
+            return {};
+        }
+
+        const auto s_Transform = WorldTransform(p_Box);
+        const auto& s_Quat = s_Transform.m_Quaternion.m;
+        return WriteEntityJson(
+            s_IdOf(p_Box), s_NameOf(p_Box), s_Transform.m_Position,
+            SVector4(s_Quat.x, s_Quat.y, s_Quat.z, s_Quat.w), *s_Size
+        );
+    };
+
+    const auto s_WriteSphere = [&](const ZEntityRef p_Sphere) -> std::string {
+        const auto s_Radius = p_Sphere.m_pEntityTypePtrPtr && p_Sphere.QueryInterfacePtr<ZSpatialEntity>()
+            ? ReadProperty<float>(p_Sphere, "m_fRadius")
+            : std::nullopt;
+
+        return s_Radius ? "{" + WriteIdentityJson(s_IdOf(p_Sphere), s_NameOf(p_Sphere), p_Sphere) +
+                R"("radius":{"type":"float32","data":)" + write_json(*s_Radius) + "}}"
+                        : std::string();
+    };
+
+    // A list of volumes as the indices of those volumes in the scene's list of them, which gets those it doesn't have.
+    const auto s_WriteIndices = [](const ZEntityRef p_Crowd, const std::string_view p_Property, const auto& p_Write,
+                                    std::vector<std::string>& p_Volumes) {
+        std::string s_Indices;
+        const auto* s_List = ReadEntityList(p_Crowd, p_Property);
+
+        for (uint32_t i = 0; s_List && i < s_List->Size(); ++i) {
+            const std::string s_Volume = p_Write((*s_List)[i].m_entityRef);
+
+            if (s_Volume.empty()) {
+                continue;
+            }
+
+            const auto s_Found = std::ranges::find(p_Volumes, s_Volume);
+            s_Indices += (s_Indices.empty() ? "" : ",") + std::to_string(s_Found - p_Volumes.begin());
+
+            if (s_Found == p_Volumes.end()) {
+                p_Volumes.push_back(s_Volume);
+            }
+        }
+
+        return "[" + s_Indices + "]";
+    };
+
+    // TeleportActionType and ECrowdFlowCandidates have the values they have in HITMAN 3.
+    constexpr std::array c_TeleportActions = {"STAY", "TELEPORT", "LEAVE_CROWD"};
+    constexpr std::array c_FlowCandidates = {"NONE", "EVERYONE", "SPAWNED_ON_FLOW"};
+
+    const auto s_WriteEnum = [](const ZEntityRef p_Entity, const std::string_view p_Property, const auto& p_Names) {
+        const int32_t s_Value = ReadProperty<int32_t>(p_Entity, p_Property).value_or(0);
+        return write_json(p_Names[s_Value >= 0 && static_cast<size_t>(s_Value) < p_Names.size() ? s_Value : 0]);
+    };
+
+    for (const Entity* s_Entity : FindEntities("ZCrowdEntity")) {
+        const ZEntityRef s_Crowd = s_Entity->Ref;
+        const auto* s_Spatial = s_Crowd.QueryInterfacePtr<ZSpatialEntity>();
+        const auto s_Size = ReadProperty<SVector3>(s_Crowd, "m_vGlobalSize");
+
+        if (!s_Spatial || !s_Size) {
+            Logger::Warn("[NavKitSDKMod] Crowd '{}' has no place or size, skipping it.", s_Entity->Name);
+            continue;
+        }
+
+        std::ostringstream s_Stream;
+        s_Stream << R"({"id":)" << write_json(EntityId(*s_Entity)) << R"(,"name":)" << write_json(s_Entity->Name)
+            << R"(,"transform":)" << WriteMatrixJson(s_Spatial->GetObjectToWorldMatrix()) << R"(,"globalSize":)"
+            << WriteVector3Json(*s_Size) << R"(,"cellSize":)"
+            << write_json(ReadProperty<float>(s_Crowd, "m_nGridCellSize").value_or(0.45f))
+            << R"(,"navMeshShrink":0.0,"generatorOffset":)"
+            << write_json(ReadProperty<float>(s_Crowd, "m_nGridGeneratorOffset").value_or(0.25f))
+            << R"(,"smoothenExitFlows":)"
+            << write_json(ReadProperty<bool>(s_Crowd, "m_bSmoothenExitFlows").value_or(true)) << R"(,"flowCandidates":)"
+            << s_WriteEnum(s_Crowd, "m_eFlowCandidates", c_FlowCandidates);
+
+        if (const auto s_CrowdSize = ReadProperty<uint32_t>(s_Crowd, "m_nCrowdSize")) {
+            s_Stream << R"(,"crowdSize":)" << write_json(*s_CrowdSize);
+        }
+
+        if (const auto s_IdleRate = ReadProperty<float>(s_Crowd, "m_nCrowdIdleRate")) {
+            s_Stream << R"(,"idleRate":)" << write_json(*s_IdleRate);
+        }
+
+        for (const auto& [s_Key, s_Property] : {
+                 std::pair {"exclusionBoxes", "m_aCrowdExclusionBoxes"}, {"panicOnlyBoxes", "m_aCrowdPanicOnlyBoxes"},
+                 {"flowBoxes", "m_aFlowBoxes"}, {"flowBoxesTwoWay", "m_aFlowBoxesTwoWay"}
+             }) {
+            s_Stream << ",\"" << s_Key << "\":" << s_WriteIndices(s_Crowd, s_Property, s_WriteBox, s_Result.VolumeBoxes);
+        }
+
+        s_Stream << R"(,"exclusionSpheres":)"
+            << s_WriteIndices(s_Crowd, "m_aCrowdExclusionSpheres", s_WriteSphere, s_Result.VolumeSpheres)
+            << R"(,"inclusionBoxes":[],"exclusionShapes":[],"inclusionShapes":[],"panicOnlyShapes":[],"splineFlows":[])"
+            << R"(,"teleports":[)";
+        bool s_First = true;
+        const auto* s_Teleports = ReadEntityList(s_Crowd, "m_aCrowdTeleports");
+
+        for (uint32_t i = 0; s_Teleports && i < s_Teleports->Size(); ++i) {
+            const ZEntityRef s_Teleport = (*s_Teleports)[i].m_entityRef;
+
+            if (!s_Teleport.m_pEntityTypePtrPtr) {
+                continue;
+            }
+
+            s_Stream << (s_First ? "" : ",") << R"({"id":)" << write_json(s_IdOf(s_Teleport)) << R"(,"name":)"
+                << write_json(s_NameOf(s_Teleport));
+
+            for (const auto& [s_Key, s_Property] :
+                 {std::pair {"exitZone", "m_rExitZone"}, {"enterZone", "m_rEnterZone"}}) {
+                const auto s_Zone = ReadProperty<TEntityRef<ZEntityImpl>>(s_Teleport, s_Property);
+                const std::string s_Box = s_Zone ? s_WriteBox(s_Zone->m_entityRef) : std::string();
+                s_Stream << ",\"" << s_Key << "\":" << (s_Box.empty() ? "null" : s_Box);
+            }
+
+            s_Stream << R"(,"exitActionAmbient":)"
+                << s_WriteEnum(s_Teleport, "m_eExitActionAmbient", c_TeleportActions) << R"(,"exitActionScared":)"
+                << s_WriteEnum(s_Teleport, "m_eExitActionScared", c_TeleportActions) << "}";
+            s_First = false;
+        }
+
+        s_Stream << R"(],"groupBoxes":[)";
+        s_First = true;
+        const auto* s_Groups = ReadEntityList(s_Crowd, "m_aCrowdGroupBoxes");
+
+        for (uint32_t i = 0; s_Groups && i < s_Groups->Size(); ++i) {
+            const ZEntityRef s_Group = (*s_Groups)[i].m_entityRef;
+            std::string s_Box = s_WriteBox(s_Group);
+
+            if (s_Box.empty()) {
+                continue;
+            }
+
+            s_Box.pop_back();
+            s_Stream << (s_First ? "" : ",") << s_Box << R"(,"groupSize":{"type":"uint32","data":)"
+                << write_json(ReadProperty<uint32_t>(s_Group, "m_nGroupSize").value_or(0)) << "}}";
+            s_First = false;
+        }
+
+        s_Stream << R"(],"actorTemplates":[)";
+        s_First = true;
+        const auto* s_Actors = ReadEntityList(s_Crowd, "m_aActorTemplates");
+
+        for (uint32_t i = 0; s_Actors && i < s_Actors->Size(); ++i) {
+            const ZEntityRef s_Actor = (*s_Actors)[i].m_entityRef;
+
+            if (!s_Actor.m_pEntityTypePtrPtr) {
+                continue;
+            }
+
+            s_Stream << (s_First ? "" : ",") << R"({"id":)" << write_json(s_IdOf(s_Actor)) << R"(,"name":)"
+                << write_json(s_NameOf(s_Actor)) << R"(,"isMale":)"
+                << write_json(ReadProperty<bool>(s_Actor, "m_bIsMale").value_or(true)) << "}";
+            s_First = false;
+        }
+
+        s_Stream << "]}";
+        s_Result.Crowds.push_back(s_Stream.str());
+    }
+
+    return s_Result;
 }
 
 std::string AbsolutionScene::WriteEntityJson(
@@ -666,10 +863,15 @@ void AbsolutionScene::Send(
     s_SendList("roomVolumes", WriteRoomVolumes());
     s_SendList("lights", WriteLights());
 
+    const Crowds s_Crowds = WriteCrowds();
+    s_SendList("volumeBoxes", s_Crowds.VolumeBoxes);
+    s_SendList("volumeSpheres", s_Crowds.VolumeSpheres);
+    s_SendList("crowds", s_Crowds.Crowds);
+
     // The sections of HITMAN 3's scene that Absolution has no entities for, so the scene has the same shape.
     for (const char* s_Key : {
-             "aiAreaWorld", "aiArea", "volumeBoxes", "volumeSpheres",
-             "volumeShapes", "mapSpaceConfigs", "uiControls", "scatters", "voxelSpaces", "backdrops", "crowds", "matis",
+             "aiAreaWorld", "aiArea",
+             "volumeShapes", "mapSpaceConfigs", "uiControls", "scatters", "voxelSpaces", "backdrops", "matis",
              "primMatis"
          }) {
         p_Send(std::format("],\"{}\":[", s_Key));

@@ -89,6 +89,15 @@ private:
     std::vector<std::string> WriteRoomVolumes() const;
     std::vector<std::string> WriteGates() const;
 
+    // The crowds, and the boxes and spheres that they refer to by index.
+    struct Crowds {
+        std::vector<std::string> Crowds;
+        std::vector<std::string> VolumeBoxes;
+        std::vector<std::string> VolumeSpheres;
+    };
+
+    Crowds WriteCrowds() const;
+
     const Entity* FindEntity(ZEntityRef p_Entity) const;
 
     static std::string EntityId(const Entity& p_Entity);
