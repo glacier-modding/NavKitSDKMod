@@ -18,6 +18,7 @@
 #include <Logging.h>
 
 #include "GameInfo.h"
+#include "JsonHelpers.h"
 
 namespace {
     // The start of ZLevelManager::SwitchToScene(ECheckpointGameMode, const ZString& sceneResource,
@@ -72,6 +73,25 @@ namespace {
         return s_Matches;
     }
 
+    HWND FindGameWindow() {
+        HWND s_Window = nullptr;
+        EnumWindows(
+            [](const HWND p_Window, const LPARAM p_Found) -> BOOL {
+                DWORD s_ProcessId = 0;
+                GetWindowThreadProcessId(p_Window, &s_ProcessId);
+
+                if (s_ProcessId != GetCurrentProcessId() || !IsWindowVisible(p_Window)) {
+                    return TRUE;
+                }
+
+                *reinterpret_cast<HWND*>(p_Found) = p_Window;
+                return FALSE;
+            },
+            reinterpret_cast<LPARAM>(&s_Window)
+        );
+        return s_Window;
+    }
+
     // How long the main menu runs before the mission is started: its loading has to finish first.
     constexpr int c_AutoLoadSceneDelayFrames = 120;
 
@@ -97,21 +117,25 @@ void NavKitSDKMod::Initialize() {
     SDK().GetModSetting(this, "general", "auto_load_scene", "", s_AutoLoadScene);
     m_AutoLoadScene = std::string(s_AutoLoadScene.ToCString(), s_AutoLoadScene.Length());
 
-    if (!m_AutoLoadScene.empty()) {
-        const std::vector<uint8_t*> s_Matches = FindInGameCode(c_SwitchToScenePattern, c_SwitchToSceneMask);
+    if (const std::vector<uint8_t*> s_Matches = FindInGameCode(c_SwitchToScenePattern, c_SwitchToSceneMask);
+        s_Matches.size() == 1) {
+        m_SwitchToScene = s_Matches[0];
 
-        if (s_Matches.size() == 1) {
-            m_SwitchToScene = s_Matches[0];
+        if (!m_AutoLoadScene.empty()) {
+            m_AutoStarting = true;
             Logger::Info("[NavKitSDKMod] Will start {} once the main menu is up.", m_AutoLoadScene);
         }
-        else {
-            Logger::Error(
-                "[NavKitSDKMod] Cannot load auto_load_scene: found ZLevelManager::SwitchToScene {} times in the game.",
-                s_Matches.size()
-            );
-        }
+    }
+    else {
+        Logger::Error(
+            "[NavKitSDKMod] Cannot start missions: found ZLevelManager::SwitchToScene {} times in the game.",
+            s_Matches.size()
+        );
     }
 
+    Hooks::ZApplicationEngineWin32_MainWindowProc->AddDetour(
+        this, &NavKitSDKMod::ZApplicationEngineWin32_MainWindowProc
+    );
     Hooks::ZEntitySceneContext_CreateScene->AddDetour(this, &NavKitSDKMod::ZEntitySceneContext_CreateScene);
     Hooks::ZEntitySceneContext_ClearScene->AddDetour(this, &NavKitSDKMod::ZEntitySceneContext_ClearScene);
     Hooks::ZTemplateEntityBlueprintFactory_ZTemplateEntityBlueprintFactory->AddDetour(
@@ -125,6 +149,7 @@ void NavKitSDKMod::OnEngineInitialized() {
 }
 
 void NavKitSDKMod::OnFrameUpdate(const SGameUpdateEvent&) {
+    m_HasUpdated = true;
     DetectSceneChange();
     UpdateAutoLoadScene();
     UpdateHitmanStart();
@@ -252,6 +277,10 @@ void NavKitSDKMod::UpdateHitmanStart() {
         "[NavKitSDKMod] 47 starts at ({}, {}, {}).", m_HitmanLastPosition.x, m_HitmanLastPosition.y,
         m_HitmanLastPosition.z
     );
+
+    if (m_AutoLoadSceneDone && m_AutoStarting.exchange(false)) {
+        LetPause();
+    }
 }
 
 void NavKitSDKMod::ResetHitmanStart() {
@@ -295,7 +324,9 @@ DEFINE_THISCALL_MOD_DETOUR(
 void NavKitSDKMod::OnSceneCreated(const std::string& p_SceneResource) {
     Logger::Info("[NavKitSDKMod] Scene {} created.", p_SceneResource);
 
-    if (m_SwitchToScene && !m_AutoLoadSceneDone && m_AutoLoadSceneFrames < 0) {
+    m_MissionPartPending = false;
+
+    if (m_SwitchToScene && !m_AutoLoadScene.empty() && !m_AutoLoadSceneDone && m_AutoLoadSceneFrames < 0) {
         m_AutoLoadSceneFrames = c_AutoLoadSceneDelayFrames;
     }
 
@@ -341,11 +372,96 @@ void NavKitSDKMod::UpdateAutoLoadScene() {
     m_AutoLoadSceneDone = true;
     Logger::Info("[NavKitSDKMod] Starting {}.", m_AutoLoadScene);
 
-    // As ZMenuManager::LoadScene does for a story mission picked from the menu, from its first checkpoint.
-    const ZString s_Scene(m_AutoLoadScene);
+    SwitchToScene(m_AutoLoadScene, 0);
+}
+
+void NavKitSDKMod::SwitchToScene(const std::string& p_Scene, const int32_t p_CheckPoint) {
+    m_MissionPart = p_CheckPoint;
+    m_MissionPartPending = true;
+    ResetHitmanStart();
+
+    // As ZMenuManager::LoadScene does for a story mission picked from the menu.
+    const ZString s_Scene(p_Scene);
     reinterpret_cast<SwitchToSceneFn>(m_SwitchToScene)(
-        Globals::LevelManager, eCGM_STORYMODE, s_Scene, 0, STokenID(), STokenID(), STokenID(), false, true
+        Globals::LevelManager, eCGM_STORYMODE, s_Scene, p_CheckPoint, STokenID(), STokenID(), STokenID(), false, true
     );
+}
+
+std::string NavKitSDKMod::GetMissionPartsJson() {
+    ZEntitySceneContext* s_SceneContext = Globals::Hitman5Module ? Globals::Hitman5Module->m_pSceneContext : nullptr;
+
+    if (!s_SceneContext) {
+        throw std::runtime_error("No scene is loaded.");
+    }
+
+    // 47 stands still at his start only once the game has loaded the part of the mission.
+    const bool s_Started = !m_MissionPartPending && !m_HitmanStart.empty();
+    const ZString& s_Scene = s_SceneContext->m_SceneInitParameters.m_SceneResource;
+    std::string s_Parts = "[]";
+
+    if (s_Started) {
+        if (!m_Scene.IsBuilt()) {
+            m_Scene.Rebuild();
+        }
+
+        s_Parts = m_Scene.WriteMissionParts();
+    }
+
+    return std::format(
+        R"("scene":{},"currentPart":{},"started":{},"parts":{})",
+        write_json(std::string(s_Scene.ToCString(), s_Scene.Length())), write_json(m_MissionPart), write_json(s_Started),
+        s_Parts
+    );
+}
+
+void NavKitSDKMod::StartMissionPart(const int32_t p_Part) {
+    ZEntitySceneContext* s_SceneContext = Globals::Hitman5Module ? Globals::Hitman5Module->m_pSceneContext : nullptr;
+
+    if (!m_SwitchToScene || !Globals::LevelManager) {
+        throw std::runtime_error("This version of the game's missions can't be started from here.");
+    }
+
+    // Starting it over while it loads crashes the game.
+    if (!s_SceneContext || m_MissionPartPending || m_HitmanStart.empty()) {
+        throw std::runtime_error("No mission has started yet.");
+    }
+
+    const ZString& s_Scene = s_SceneContext->m_SceneInitParameters.m_SceneResource;
+    const std::string s_SceneName(s_Scene.ToCString(), s_Scene.Length());
+    Logger::Info("[NavKitSDKMod] Starting part {} of {}.", p_Part, s_SceneName);
+    SwitchToScene(s_SceneName, p_Part);
+}
+
+void NavKitSDKMod::OnRequestQueued() {
+    m_HasClients = true;
+
+    // The game may have stopped before the client came, which the window being in front doesn't rule out. This doesn't
+    // bring it there. A game that is still starting up is left alone.
+    if (const HWND s_Window = m_HasUpdated ? FindGameWindow() : nullptr) {
+        PostMessageW(s_Window, WM_ACTIVATE, WA_ACTIVE, 0);
+    }
+}
+
+void NavKitSDKMod::OnClientsGone() {
+    m_HasClients = false;
+    LetPause();
+}
+
+void NavKitSDKMod::LetPause() const {
+    if (const HWND s_Window = FindGameWindow(); !KeepsActive() && s_Window && GetForegroundWindow() != s_Window) {
+        PostMessageW(s_Window, WM_ACTIVATE, WA_INACTIVE, 0);
+    }
+}
+
+DEFINE_STDCALL_MOD_DETOUR(
+    NavKitSDKMod, LRESULT, ZApplicationEngineWin32_MainWindowProc, ZApplicationEngineWin32* th, HWND p_Window,
+    UINT p_Message, WPARAM p_WParam, LPARAM p_LParam
+) {
+    if (KeepsActive() && p_Message == WM_ACTIVATE && LOWORD(p_WParam) == WA_INACTIVE) {
+        return {HookAction::Return(), 0};
+    }
+
+    return {HookAction::Continue()};
 }
 
 DEFINE_THISCALL_MOD_DETOUR(

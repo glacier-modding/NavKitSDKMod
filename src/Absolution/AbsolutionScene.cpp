@@ -93,6 +93,29 @@ namespace {
         return s_Value;
     }
 
+    // The entities that a property lists, or null when there is no such property. The list stays the entity's.
+    const TArray<TEntityRef<ZEntityImpl>>* ReadEntityList(const ZEntityRef p_Entity, const uint32_t p_PropertyId) {
+        const SPropertyData* s_Property = (*p_Entity.m_pEntityTypePtrPtr)->GetPropertyData(p_PropertyId);
+
+        if (!s_Property || !s_Property->m_pInfo || !s_Property->m_pInfo->m_Type ||
+            !s_Property->m_pInfo->m_Type->pTypeInfo ||
+            s_Property->m_pInfo->m_Type->pTypeInfo->m_nTypeSize != sizeof(TArray<TEntityRef<ZEntityImpl>>)) {
+            return nullptr;
+        }
+
+        return reinterpret_cast<const TArray<TEntityRef<ZEntityImpl>>*>(
+            reinterpret_cast<uintptr_t>(p_Entity.m_pEntityTypePtrPtr) + s_Property->m_nPropertyOffset
+        );
+    }
+
+    const TArray<TEntityRef<ZEntityImpl>>* ReadEntityList(const ZEntityRef p_Entity, const std::string_view p_Name) {
+        return ReadEntityList(p_Entity, hash::Crc32(p_Name.data(), p_Name.size()));
+    }
+
+    // The list of a checkpoint's jump points, which are spread over the part of the mission it starts. The game has only
+    // the CRC32 of its name.
+    constexpr uint32_t c_CheckPointJumpPointsProperty = 0x9CE02E29;
+
     std::string WriteVector3Json(const SVector3& p_Value) {
         return std::format(R"({{"x":{},"y":{},"z":{}}})", write_json(p_Value.x), write_json(p_Value.y), write_json(p_Value.z));
     }
@@ -255,18 +278,15 @@ std::string AbsolutionScene::EntityId(const Entity& p_Entity) {
 
 std::vector<AbsolutionScene::Mesh> AbsolutionScene::FindMeshes() const {
     std::vector<Mesh> s_Meshes;
-    std::unordered_set<ZEntityType**> s_Seen;
+    // The geometry, not the entity: a template that holds a mesh and the template's root are two entities of the tree
+    // with the same geometry.
+    std::unordered_set<const ZGeomEntity*> s_Seen;
 
     for (size_t i = 0; i < m_Entities.size(); ++i) {
         const auto& s_Entity = m_Entities[i];
-
-        if (!s_Seen.insert(s_Entity.Ref.m_pEntityTypePtrPtr).second) {
-            continue;
-        }
-
         const auto s_Geom = s_Entity.Ref.QueryInterfacePtr<ZGeomEntity>();
 
-        if (!s_Geom) {
+        if (!s_Geom || !s_Seen.insert(s_Geom).second) {
             continue;
         }
 
@@ -608,6 +628,9 @@ void AbsolutionScene::Send(
             << write_json(s_Room ? std::format("{} ({})", s_Room->Name, EntityId(*s_Room)) : std::string()) << ",";
         s_Batch << write_json("roomFolderName") << ":" << write_json("") << ",";
         s_Batch << write_json("isWater") << ":false,";
+        // Where the mesh is in the entity tree, which is the same whichever part of the mission is loaded. Its ID is not
+        // enough to know it by, as a template can be in the scene many times.
+        s_Batch << write_json("treeIndex") << ":" << write_json(static_cast<uint32_t>(s_Mesh.EntityIndex)) << ",";
 
         if (!s_Mesh.IsVisible) {
             s_Batch << write_json("visible") << ":false,";
@@ -653,4 +676,81 @@ void AbsolutionScene::Send(
     }
 
     p_Send("]}");
+}
+
+const AbsolutionScene::Entity* AbsolutionScene::FindEntity(const ZEntityRef p_Entity) const {
+    if (!p_Entity.m_pEntityTypePtrPtr) {
+        return nullptr;
+    }
+
+    for (const auto& s_Entity : m_Entities) {
+        if (s_Entity.Ref == p_Entity) {
+            return &s_Entity;
+        }
+    }
+
+    return nullptr;
+}
+
+std::string AbsolutionScene::WriteMissionParts() const {
+    std::ostringstream s_Json;
+    s_Json << "[";
+    int s_Index = 0;
+
+    for (const Entity* s_Manager : FindEntities("ZCheckPointManagerEntity")) {
+        const auto* s_CheckPoints = ReadEntityList(s_Manager->Ref, "m_aCheckPoints");
+
+        for (uint32_t i = 0; s_CheckPoints && i < s_CheckPoints->Size(); ++i, ++s_Index) {
+            const ZEntityRef s_CheckPoint = (*s_CheckPoints)[i].m_entityRef;
+
+            if (!s_CheckPoint.m_pEntityTypePtrPtr) {
+                continue;
+            }
+
+            const Entity* s_Entity = FindEntity(s_CheckPoint);
+            s_Json << (s_Json.tellp() > 1 ? "," : "") << "{";
+            s_Json << write_json("part") << ":" << write_json(s_Index) << ",";
+            s_Json << write_json("name") << ":" << write_json(s_Entity ? s_Entity->Name : std::string()) << ",";
+            s_Json << write_json("sections") << ":[";
+
+            // The streaming state that the checkpoint needs lists the sections, its streaming roots.
+            if (const auto s_State = ReadProperty<TEntityRef<ZEntityImpl>>(s_CheckPoint, "m_pRequiredStreamingState");
+                s_State && s_State->m_entityRef.m_pEntityTypePtrPtr) {
+                const auto* s_Roots = ReadEntityList(s_State->m_entityRef, "m_StreamingRoots");
+
+                for (uint32_t j = 0; s_Roots && j < s_Roots->Size(); ++j) {
+                    const Entity* s_Root = FindEntity((*s_Roots)[j].m_entityRef);
+                    s_Json << (j > 0 ? "," : "")
+                        << write_json(s_Root ? std::format("{} ({})", s_Root->Name, EntityId(*s_Root)) : std::string());
+                }
+            }
+
+            s_Json << "]," << write_json("seedPoints") << ":[";
+            const auto* s_JumpPoints = ReadEntityList(s_CheckPoint, c_CheckPointJumpPointsProperty);
+            bool s_First = true;
+
+            for (uint32_t j = 0; s_JumpPoints && j < s_JumpPoints->Size(); ++j) {
+                const ZEntityRef s_JumpPoint = (*s_JumpPoints)[j].m_entityRef;
+                const auto s_Spatial = s_JumpPoint.QueryInterfacePtr<ZSpatialEntity>();
+
+                if (!s_Spatial) {
+                    continue;
+                }
+
+                const Entity* s_Named = FindEntity(s_JumpPoint);
+                const auto s_Transform = s_Spatial->GetObjectToWorldMatrix().Decompose();
+                const auto& s_Quat = s_Transform.m_Quaternion.m;
+                s_Json << (s_First ? "" : ",") << WriteEntityJson(
+                    s_Named ? EntityId(*s_Named) : "", s_Named ? s_Named->Name : "Jump point", s_Transform.m_Position,
+                    SVector4(s_Quat.x, s_Quat.y, s_Quat.z, s_Quat.w), SVector3(1, 1, 1)
+                );
+                s_First = false;
+            }
+
+            s_Json << "]}";
+        }
+    }
+
+    s_Json << "]";
+    return s_Json.str();
 }

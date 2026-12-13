@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -33,6 +34,10 @@ public:
     void RebuildEntityTree() override;
     void SendNavKitScene(bool p_OnlyCollidableMeshes, const SendFn& p_Send) override;
     std::string GetHitmanEntityJson() override;
+    std::string GetMissionPartsJson() override;
+    void StartMissionPart(int32_t p_Part) override;
+    void OnRequestQueued() override;
+    void OnClientsGone() override;
 
     // The name of an entity of a template blueprint, as it was loaded, or an empty string when the blueprint was loaded
     // before the mod was.
@@ -42,6 +47,12 @@ public:
 
 private:
     void OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent);
+
+    // Tells a window that isn't in front so, once it doesn't have to be kept active.
+    void LetPause() const;
+
+    // Starts a story mission from the checkpoint of this index, as the menu does. Needs m_SwitchToScene.
+    void SwitchToScene(const std::string& p_Scene, int32_t p_CheckPoint);
 
     // Once the first scene, the main menu, has run for a moment, starts the auto_load_scene setting's mission from its
     // start, as the menu does when a story mission is picked.
@@ -58,6 +69,10 @@ private:
     // 47's position and rotation, or false when he is not in the scene.
     static bool GetHitmanTransform(SVector3& p_Position, SVector4& p_Rotation);
 
+    DECLARE_STDCALL_MOD_DETOUR(
+        NavKitSDKMod, LRESULT, ZApplicationEngineWin32_MainWindowProc, ZApplicationEngineWin32* th, HWND p_Window,
+        UINT p_Message, WPARAM p_WParam, LPARAM p_LParam
+    );
     DECLARE_THISCALL_MOD_DETOUR(
         NavKitSDKMod, void, ZEntitySceneContext_CreateScene, ZEntitySceneContext* th, const ZString& p_StreamingState
     );
@@ -91,6 +106,19 @@ private:
     bool m_AutoLoadSceneDone = false;
     // ZLevelManager::SwitchToScene, found in the game's code, or null.
     void* m_SwitchToScene = nullptr;
+
+    // The part of the mission that StartMissionPart started, and whether its scene has still to be created.
+    int32_t m_MissionPart = 0;
+    bool m_MissionPartPending = false;
+
+    // The game stops its updates while its window isn't in front, so it wouldn't answer a request or start
+    // auto_load_scene. So its window isn't told that it left the front while a client is connected, and until that
+    // mission has started.
+    bool KeepsActive() const { return m_HasClients || m_AutoStarting; }
+    std::atomic_bool m_HasClients = false;
+    std::atomic_bool m_AutoStarting = false;
+    // Whether the game has started up and drawn a frame.
+    std::atomic_bool m_HasUpdated = false;
 
     // Where 47 started the loaded mission, as the entity JSON of a seed point, or empty until he has stood still there.
     std::string m_HitmanStart;

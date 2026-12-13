@@ -65,6 +65,10 @@ public:
         bool p_OnlyCollidableMeshes, const std::vector<std::string>& p_SeedPoints, const INavKitGame::SendFn& p_Send
     ) const;
 
+    // The parts of the mission, as a JSON array: the checkpoints it can be started from, in order, each with the
+    // sections of the scene that the game loads for it and the places in it that 47 can be put at, as seed points.
+    std::string WriteMissionParts() const;
+
     static std::string WriteEntityJson(
         const std::string& p_Id, const std::string& p_Name, const SVector3& p_Position, const SVector4& p_Rotation,
         const SVector3& p_Scale
@@ -84,6 +88,8 @@ private:
     std::vector<std::string> WriteRooms() const;
     std::vector<std::string> WriteRoomVolumes() const;
     std::vector<std::string> WriteGates() const;
+
+    const Entity* FindEntity(ZEntityRef p_Entity) const;
 
     static std::string EntityId(const Entity& p_Entity);
 

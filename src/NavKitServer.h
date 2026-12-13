@@ -39,6 +39,7 @@ private:
 
     static void SendWelcome(WebSocket* p_Socket);
     void SendHitmanEntity(const std::string& p_ClientId, std::optional<int64_t> p_MessageId);
+    void SendMissionParts(const std::string& p_ClientId, std::optional<int64_t> p_MessageId);
     void SendError(const std::string& p_ClientId, std::string p_Message, std::optional<int64_t> p_MessageId);
 
 private:

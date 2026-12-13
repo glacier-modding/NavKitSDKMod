@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
+#include <stdexcept>
 #include <string>
 
 // What NavKitServer asks of the game. Each game's plugin implements it.
@@ -23,4 +25,21 @@ public:
 
     // The local player's entity, as a JSON object.
     virtual std::string GetHitmanEntityJson() = 0;
+
+    // The parts that the loaded mission is loaded in, as a JSON object's members without the braces around them.
+    virtual std::string GetMissionPartsJson() {
+        throw std::runtime_error("Only Hitman: Absolution loads its missions in parts.");
+    }
+
+    // Starts the loaded mission over, in the part of this index.
+    virtual void StartMissionPart(int32_t) {
+        throw std::runtime_error("Only Hitman: Absolution loads its missions in parts.");
+    }
+
+    // The functions below run on the server's thread.
+
+    // A client's request is about to be queued, so the game has to run its updates, even in the background.
+    virtual void OnRequestQueued() {}
+    // The last client is gone.
+    virtual void OnClientsGone() {}
 };

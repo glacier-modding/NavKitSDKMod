@@ -41,8 +41,12 @@ The mod runs a WebSocket server on `ws://127.0.0.1:62858` (62858 is a phoneword 
 | `{"type":"sendNavKitScene","onlyCollidable":true}` | `Rebuilding tree.`, then the scene JSON in parts, then `Done sending entities.` |
 | `{"type":"rebuildEntityTree"}` | `{"type":"entityTreeRebuilt"}` |
 | `{"type":"getHitmanEntity"}` | `{"type":"hitmanEntity","entity":{...}}`, or an `error` when no mission is running |
+| `{"type":"getMissionParts"}` | `{"type":"missionParts","scene":"assembly:/...","currentPart":0,"started":true,"parts":[...]}`; Hitman: Absolution only |
+| `{"type":"startMissionPart","part":1}` | None, or an `error`; Hitman: Absolution only |
 
 `game` is `HM3` (HITMAN 3), `KNT` (007 First Light) or `HMA` (Hitman: Absolution). The scene JSON has the same `game`. The mod also sends `sceneLoading` and `sceneClearing` events to every connected client. With `onlyCollidable` set to `false`, the scene also has the meshes without collision. With `markCollision` set to `true`, it has them whatever `onlyCollidable` says, and, as Hitman: Absolution has no ALOCs, each mesh of its scenes says whether it has collision (`hasCollision`); one that the game doesn't draw has `visible` set to `false`. Its `lights` are the scene's `ZLightEntity`s, each with its world `transform` and all its `properties`, which NavKit lights the scene with. Its `terrains` are 007 First Light's `ZTerrainEntity`s, the landscapes that are no meshes, each with its world `transform`, the TDAT that lists the resources with its heights (`terrainData`), its size in chunks (`chunksX` and `chunksY`), and the metres between its points as drawn and for collision (`pointDistance` and `collisionPointDistance`).
+
+Hitman: Absolution loads a mission in parts, each around one of its checkpoints. `getMissionParts` lists them, each with its `part` number and `name`, the `sections` of the mission that it loads, and, as `seedPoints`, points spread over it that 47 can stand at. `startMissionPart` starts the running mission over at one of them. It has loaded, and `parts` is there, once `getMissionParts` has `started` set to `true` and the part as `currentPart`; starting another one before that is an error. In an Absolution scene each mesh has its place in the scene's entity tree (`treeIndex`), which is the same whichever part is loaded, so that a mesh of two parts can be told to be one. Absolution stops while another window is in front, so the mod keeps it running while a client is connected and until the mission of `auto_load_scene` has started.
 
 ## Building
 

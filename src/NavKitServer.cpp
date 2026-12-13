@@ -61,6 +61,10 @@ NavKitServer::NavKitServer(INavKitGame& p_Game) : m_Game(p_Game) {
                         );
 
                         m_Sockets.erase(p_Socket->getUserData()->ClientId);
+
+                        if (m_Sockets.empty()) {
+                            m_Game.OnClientsGone();
+                        }
                     }
                 }
             );
@@ -153,6 +157,18 @@ void NavKitServer::OnMessage(WebSocket* p_Socket, std::string_view p_Message) no
             SendHitmanEntity(s_ClientId, s_MessageId);
         });
     }
+    else if (s_Type == "getMissionParts") {
+        QueueRequest(s_ClientId, s_MessageId, [this, s_ClientId, s_MessageId] {
+            SendMissionParts(s_ClientId, s_MessageId);
+        });
+    }
+    else if (s_Type == "startMissionPart") {
+        const int64_t s_Part = s_JsonMsg["part"];
+
+        QueueRequest(s_ClientId, s_MessageId, [this, s_Part] {
+            m_Game.StartMissionPart(static_cast<int32_t>(s_Part));
+        });
+    }
     else if (s_Type == "rebuildEntityTree") {
         QueueRequest(s_ClientId, s_MessageId, [this] {
             m_Game.RebuildEntityTree();
@@ -167,6 +183,7 @@ void NavKitServer::OnMessage(WebSocket* p_Socket, std::string_view p_Message) no
 void NavKitServer::QueueRequest(
     const std::string& p_ClientId, std::optional<int64_t> p_MessageId, std::function<void()> p_Request
 ) {
+    m_Game.OnRequestQueued();
     m_Game.QueueTask([this, p_ClientId, p_MessageId, p_Request = std::move(p_Request)] {
         try {
             p_Request();
@@ -238,6 +255,23 @@ void NavKitServer::SendHitmanEntity(const std::string& p_ClientId, std::optional
 
     s_Event << write_json("type") << ":" << write_json("hitmanEntity") << ",";
     s_Event << write_json("entity") << ":" << s_Entity;
+    s_Event << "}";
+
+    SendToClient(p_ClientId, s_Event.str());
+}
+
+void NavKitServer::SendMissionParts(const std::string& p_ClientId, std::optional<int64_t> p_MessageId) {
+    const std::string s_Parts = m_Game.GetMissionPartsJson();
+
+    std::ostringstream s_Event;
+
+    s_Event << "{";
+
+    if (p_MessageId) {
+        s_Event << write_json("msgId") << ":" << write_json(*p_MessageId) << ",";
+    }
+
+    s_Event << write_json("type") << ":" << write_json("missionParts") << "," << s_Parts;
     s_Event << "}";
 
     SendToClient(p_ClientId, s_Event.str());
