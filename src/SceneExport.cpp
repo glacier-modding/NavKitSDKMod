@@ -144,6 +144,13 @@ Quat NavKitSDKMod::GetQuatFromProperty(ZEntityRef p_Entity) {
 }
 
 Quat NavKitSDKMod::GetWorldQuat(const ZEntityRef p_Entity) {
+    // The rotation of the world matrix the game draws the entity with, which the position NavKit gets comes from too.
+    // Multiplying the m_mTransform of the entity and its m_eidParent ancestors misses what places an entity other than
+    // its parent: a mesh on a ZBoneAttachAspect follows a bone of its animated parent, such as the buses of a cutscene.
+    if (const auto* s_Spatial = p_Entity.QueryInterface<ZSpatialEntity>()) {
+        return s_Spatial->GetObjectToWorldMatrix().Decompose().Quaternion;
+    }
+
     return GetParentQuat(p_Entity) * GetQuatFromProperty(p_Entity);
 }
 
@@ -393,11 +400,10 @@ void NavKitSDKMod::FindZGeomEntityMesh(
             s_IsWater ? "water" : "ALOC", s_EntityID, s_TbluHashString, s_PrimHash, s_AlocHash
         );
 
-        const Quat s_EntityQuat = GetQuatFromProperty(p_Node->Entity);
+        Quat s_CombinedQuat;
 
-        Quat s_ParentQuat;
         try {
-            s_ParentQuat = GetParentQuat(p_Node->Entity);
+            s_CombinedQuat = GetWorldQuat(p_Node->Entity);
         }
         catch (const std::runtime_error&) {
             Logger::Error(
@@ -407,8 +413,6 @@ void NavKitSDKMod::FindZGeomEntityMesh(
             return;
         }
 
-        Quat s_CombinedQuat;
-        s_CombinedQuat = s_ParentQuat * s_EntityQuat;
         const auto [s_RoomName, s_FolderName] = FindRoomForEntity(p_Node->Entity, p_RoomNameToFolderName);
         auto s_Entity =
             NavKitMeshEntity(
@@ -459,21 +463,18 @@ void NavKitSDKMod::FindZPrimitiveProxyEntityMesh(
 
         // s_NavKitMeshHashInfos.emplace_back(s_AlocHash, s_PrimHash);
 
-        const Quat s_EntityQuat = GetQuatFromProperty(p_Node->Entity);
-        Quat s_ParentQuat;
+        Quat s_CombinedQuat;
 
         try {
-            s_ParentQuat = GetParentQuat(p_Node->Entity);
+            s_CombinedQuat = GetWorldQuat(p_Node->Entity);
         }
-        catch (std::runtime_error) {
+        catch (const std::runtime_error&) {
             Logger::Error(
                 "[NavKitSDKMod] Circular reference found! Skipping entity with ID: {} TBLU: {} ALOC: {}", s_Id, s_PrimHash, s_AlocHash
             );
             return;
         }
 
-        Quat s_CombinedQuat;
-        s_CombinedQuat = s_ParentQuat * s_EntityQuat;
         const auto [s_RoomName, s_FolderName] = FindRoomForEntity(p_Node->Entity, p_RoomNameToFolderName);
         NavKitMeshEntity s_Entity =
             NavKitMeshEntity(
