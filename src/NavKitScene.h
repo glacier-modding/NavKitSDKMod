@@ -1,4 +1,6 @@
 #pragma once
+#include <array>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -9,6 +11,8 @@ struct NavKitMatiTextures {
     std::string m_DiffuseTextureHash;
     std::string m_NormalTextureHash;
     std::string m_SpecularTextureHash;
+    // The color an outfit tints the diffuse texture with, in sRGB.
+    std::optional<std::array<float, 3>> m_Color;
 };
 
 struct NavKitMeshEntity {

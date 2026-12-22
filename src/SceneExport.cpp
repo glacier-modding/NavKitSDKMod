@@ -372,6 +372,29 @@ std::string NavKitSDKMod::CollectPrimMaterials(
     return s_PrimHash;
 }
 
+namespace {
+    // Whether the entity is a part of 47, such as the sphere around him that shows how visible he is in vegetation. He
+    // is no part of the level.
+    bool IsPartOfPlayer(const ZEntityRef p_Entity) {
+#if defined(NAVKIT_GAME_HM3)
+        const auto s_Player = SDK()->GetLocalPlayer();
+
+        if (!s_Player.m_entityRef) {
+            return false;
+        }
+
+        ZEntityRef s_Entity = p_Entity;
+
+        for (int i = 0; i < 32 && s_Entity; ++i, s_Entity = s_Entity.GetLogicalParent()) {
+            if (s_Entity == s_Player.m_entityRef) {
+                return true;
+            }
+        }
+#endif
+        return false;
+    }
+}
+
 void NavKitSDKMod::FindZGeomEntityMesh(
     std::vector<NavKitMeshEntity>& p_Entities,
     const std::shared_ptr<EntityTreeNode>& p_Node,
@@ -381,6 +404,10 @@ void NavKitSDKMod::FindZGeomEntityMesh(
     std::map<std::string, std::vector<std::string>>& p_PrimMatis,
     bool p_OnlyCollidableMeshes
 ) {
+    if (IsPartOfPlayer(p_Node->Entity)) {
+        return;
+    }
+
     bool s_IsWater = false;
 
     for (auto s_Interface : p_Interfaces) {

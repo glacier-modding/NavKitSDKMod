@@ -167,6 +167,12 @@ void SceneJson::SendNavKitScene(const bool p_OnlyCollidableMeshes, const INavKit
                 s_Matis << write_json("diffuse") << ":" << write_json(s_MatiTextureHashes.m_DiffuseTextureHash) << ",";
                 s_Matis << write_json("normal") << ":" << write_json(s_MatiTextureHashes.m_NormalTextureHash) << ",";
                 s_Matis << write_json("specular") << ":" << write_json(s_MatiTextureHashes.m_SpecularTextureHash);
+
+                if (const auto& s_Color = s_MatiTextureHashes.m_Color) {
+                    s_Matis << "," << write_json("color") << ":[" << write_json((*s_Color)[0]) << ","
+                        << write_json((*s_Color)[1]) << "," << write_json((*s_Color)[2]) << "]";
+                }
+
                 s_Matis << "}";
             }
 
@@ -1052,10 +1058,10 @@ std::vector<std::string> SceneJson::WriteLightsJson(const SceneEntities& p_Light
 }
 
 namespace {
-    // The PRIM an entity draws, from its m_ResourceID, such as a ZGeomEntity's or a ZLinkedEntity's. -1 when it has
-    // none, or its resource is no PRIM.
-    ZResourceIndex FindPrimResourceIndex(const ZEntityRef p_Entity) {
-        const auto s_Value = p_Entity.GetProperty<ZResourcePtr>("m_ResourceID");
+    // The PRIM an entity draws, from its m_ResourceID, such as a ZGeomEntity's or a ZLinkedEntity's, or from the
+    // property of the name given. -1 when it has none, or its resource is no PRIM.
+    ZResourceIndex FindPrimResourceIndex(const ZEntityRef p_Entity, const std::string_view p_Name = "m_ResourceID") {
+        const auto s_Value = p_Entity.GetProperty<ZResourcePtr>(ZString(p_Name));
 
         if (const IType* s_Type = TypeInfoOf(s_Value); s_Value.IsEmpty() || !s_Type || !s_Type->IsResource()) {
             return ZResourceIndex(-1);
@@ -1083,10 +1089,211 @@ namespace {
         );
     }
 
-    // The entities attached to the actor that draw a PRIM: its body, head and hair, and what it carries. They are
-    // made from its outfit when it spawns, so they are in no brick and not in the entity tree.
-    void FindActorMeshes(ZSpatialEntity* p_Spatial, int p_Depth, std::set<ZEntityImpl*>& p_Visited,
-        std::vector<ZEntityRef>& p_Meshes) {
+    // A mesh of an actor. The materials are set when the outfit changes some of the PRIM's.
+    struct ActorMesh {
+        ZEntityRef Entity;
+        ZResourceIndex Prim;
+        ZEntityRef Placement; // the entity it is drawn at
+        std::map<std::string, ZEntityRef> Materials; // the entities that change them, by the hash of the MATI
+    };
+
+    // The MATI that each material entity's blueprint (MATB) is for, by its hash. The blueprint doesn't tell, but the
+    // MATT that refers to it refers to the MATI too.
+    std::map<uint64_t, std::string> FindMaterialsOfBlueprints() {
+        std::map<uint64_t, std::string> s_Materials;
+        auto* s_Container = *NK_GLOBALS()->ResourceContainer;
+
+        for (size_t i = 0; i < s_Container->m_resources.size(); ++i) {
+            const auto& s_Info = s_Container->m_resources[i];
+
+            if (s_Info.resourceType != 'MATT' && s_Info.resourceType != 'TTAM') {
+                continue;
+            }
+
+            TArray<uint8_t> s_Flags;
+            TArray<ZResourceIndex> s_Indices;
+            NK_FUNCTIONS()->ZResourceContainer_GetResourceReferences->Call(
+                s_Container, ZResourceIndex(static_cast<int32_t>(i)), s_Indices, s_Flags
+            );
+
+            uint64_t s_Blueprint = 0;
+            std::string s_Material;
+
+            for (const auto s_Index : s_Indices) {
+                if (s_Index.val < 0) {
+                    continue;
+                }
+
+                const auto& s_Reference = s_Container->m_resources[s_Index.val];
+
+                if (s_Reference.resourceType == 'MATB' || s_Reference.resourceType == 'BTAM') {
+                    s_Blueprint = s_Reference.rid.GetID();
+                }
+                else if (s_Reference.resourceType == 'MATI' || s_Reference.resourceType == 'ITAM') {
+                    s_Material = std::format("{:016X}", s_Reference.rid.GetID());
+                }
+            }
+
+            if (s_Blueprint && !s_Material.empty()) {
+                s_Materials[s_Blueprint] = s_Material;
+            }
+        }
+
+        return s_Materials;
+    }
+
+    // The texture a material entity gives its material, or an empty string.
+    std::string ReadTextureHash(const ZEntityRef p_Entity, const std::string_view p_Name) {
+        const auto s_Value = p_Entity.GetProperty<bool>(ZString(p_Name));
+        const auto* s_Rid = static_cast<const ZRuntimeResourceID*>(
+            FindValueOfType(s_Value, "ZRuntimeResourceID", sizeof(ZRuntimeResourceID))
+        );
+
+        if (!s_Rid || s_Rid->m_IDHigh == 0xFFFFFFFF || s_Rid->GetID() == 0) {
+            return {};
+        }
+
+        return std::format("{:016X}", s_Rid->GetID());
+    }
+
+    // The color a material entity tints the diffuse texture of its material with, unless it is white.
+    std::optional<std::array<float, 3>> ReadTint(const ZEntityRef p_Entity) {
+        const auto s_Value = p_Entity.GetProperty<bool>(ZString("Diffuse_Color_01_Value"));
+        const auto* s_Color = static_cast<const float*>(FindValueOfType(s_Value, "SColorRGB", sizeof(float) * 3));
+
+        if (!s_Color || (s_Color[0] >= 1.f && s_Color[1] >= 1.f && s_Color[2] >= 1.f)) {
+            return std::nullopt;
+        }
+
+        return std::array{ s_Color[0], s_Color[1], s_Color[2] };
+    }
+
+    using MaterialEntities = std::map<std::string, ZEntityRef>; // by the hash of the MATI they change
+
+    // The body parts in an outfit, such as its head, hands and jacket. They have no place of their own, as the actor's
+    // bones move them, so they are found among the entities of the outfit's templates and not by their transforms.
+    // Each body part's template has the entities of the materials it changes next to its mesh, as those of the hats and
+    // the like have. p_TemplateMaterials gets those of each entity.
+    void FindBodyParts(ZEntityBlueprintFactoryBase* p_Factory, const ZEntityRef p_Root, const ZEntityRef p_Placement,
+        const std::map<uint64_t, std::string>& p_BlueprintMaterials, int p_Depth, std::set<ZEntityImpl*>& p_Visited,
+        std::map<ZEntityImpl*, MaterialEntities>& p_TemplateMaterials, std::vector<ActorMesh>& p_Meshes) {
+        std::vector<ActorMesh> s_Parts;
+        std::vector<ZEntityImpl*> s_Entities;
+        MaterialEntities s_MaterialEntities;
+
+        for (int i = 0; i < p_Factory->GetSubEntitiesCount(); ++i) {
+            const ZEntityRef s_SubEntity = p_Factory->GetSubEntity(p_Root.m_pObj, i);
+            const auto s_SubFactory = p_Factory->GetSubEntityBlueprint(i);
+
+            if (!s_SubEntity || !s_SubEntity.GetEntity() || !s_SubEntity->GetType()) {
+                continue;
+            }
+
+            if (s_SubFactory && s_SubFactory->IsRenderMaterialEntityBlueprintFactory()) {
+                if (const auto s_It = p_BlueprintMaterials.find(s_SubFactory->m_ridResource.GetID());
+                    s_It != p_BlueprintMaterials.end()) {
+                    s_MaterialEntities[s_It->second] = s_SubEntity;
+                }
+
+                continue;
+            }
+
+            const bool s_IsRoot = s_SubEntity == p_Root;
+            s_Entities.push_back(s_SubEntity.GetEntity());
+
+            // The root of a body part's template has the PRIM too, as an alias of its mesh's.
+            if (s_SubFactory && s_SubFactory->GetSubEntitiesCount() > 0 && p_Depth < 6 &&
+                (!s_IsRoot || s_SubFactory != p_Factory)) {
+                FindBodyParts(
+                    s_SubFactory, s_SubEntity, p_Placement, p_BlueprintMaterials, p_Depth + 1, p_Visited, p_TemplateMaterials,
+                    s_Parts
+                );
+            }
+
+            if (s_IsRoot) {
+                continue;
+            }
+
+            if (const auto s_Prim = FindPrimResourceIndex(s_SubEntity, "m_pMeshResource");
+                s_Prim.val >= 0 && !(s_SubFactory && s_SubFactory->IsTemplateEntityBlueprintFactory()) &&
+                p_Visited.insert(s_SubEntity.GetEntity()).second) {
+                s_Parts.push_back({ s_SubEntity, s_Prim, p_Placement, {} });
+            }
+        }
+
+        for (auto& s_Part : s_Parts) {
+            // The materials nearest to the mesh come first.
+            s_Part.Materials.insert(s_MaterialEntities.begin(), s_MaterialEntities.end());
+            p_Meshes.push_back(std::move(s_Part));
+        }
+
+        for (auto* s_Entity : s_Entities) {
+            p_TemplateMaterials[s_Entity].insert(s_MaterialEntities.begin(), s_MaterialEntities.end());
+        }
+    }
+
+    // The materials of the actor's mesh, in the order of its PRIM's, when the outfit gives some of them other textures or
+    // a tint.
+    // Each that differs is added to the scene's under a name of its own. Empty when the mesh has its PRIM's materials.
+    std::vector<std::string> FindChangedMaterials(const ActorMesh& p_Mesh, const std::vector<std::string>& p_PrimMatis,
+        std::map<std::string, NavKitMatiTextures>& p_MatiTextures) {
+        std::vector<std::string> s_Materials = p_PrimMatis;
+        bool s_Changed = false;
+
+        for (auto& s_Material : s_Materials) {
+            const auto s_Entity = p_Mesh.Materials.find(s_Material);
+            const auto s_Base = p_MatiTextures.find(s_Material);
+
+            if (s_Entity == p_Mesh.Materials.end() || s_Base == p_MatiTextures.end()) {
+                continue;
+            }
+
+            NavKitMatiTextures s_Textures = s_Base->second;
+            bool s_Differs = false;
+
+            for (const auto& [s_Name, s_Hash] : {
+                std::pair<std::string, std::string&>{ "Texture2D_01", s_Textures.m_DiffuseTextureHash },
+                std::pair<std::string, std::string&>{ "Texture2DNormal_01", s_Textures.m_NormalTextureHash },
+                std::pair<std::string, std::string&>{ "Texture2D_03", s_Textures.m_SpecularTextureHash },
+            }) {
+                if (!ReadProperty<bool>(s_Entity->second, s_Name + "_enab", true)) {
+                    continue;
+                }
+
+                if (const std::string s_Texture = ReadTextureHash(s_Entity->second, s_Name);
+                    !s_Texture.empty() && s_Texture != s_Hash) {
+                    s_Hash = s_Texture;
+                    s_Differs = true;
+                }
+            }
+
+            if (const auto s_Tint = ReadTint(s_Entity->second)) {
+                s_Textures.m_Color = s_Tint;
+                s_Differs = true;
+            }
+
+            if (s_Differs) {
+                const auto s_Color = s_Textures.m_Color.value_or(std::array{ 1.f, 1.f, 1.f });
+                s_Material += std::format(
+                    "-{:016X}", std::hash<std::string>{}(
+                        s_Textures.m_DiffuseTextureHash + s_Textures.m_NormalTextureHash +
+                        s_Textures.m_SpecularTextureHash +
+                        std::format("{},{},{}", s_Color[0], s_Color[1], s_Color[2])
+                    )
+                );
+                p_MatiTextures[s_Material] = s_Textures;
+                s_Changed = true;
+            }
+        }
+
+        return s_Changed ? s_Materials : std::vector<std::string>();
+    }
+
+    // The entities attached to the actor that draw a PRIM: the body parts of its outfit, its hat or glasses, and what
+    // it carries. They are made from its outfit when it spawns, so they are in no brick and not in the entity tree.
+    void FindActorMeshes(ZSpatialEntity* p_Spatial, const std::map<uint64_t, std::string>& p_BlueprintMaterials,
+        int p_Depth, std::set<ZEntityImpl*>& p_Visited,
+        std::map<ZEntityImpl*, MaterialEntities>& p_TemplateMaterials, std::vector<ActorMesh>& p_Meshes) {
         for (ZSpatialEntity* s_Child = p_Spatial ? p_Spatial->m_pTransformChildren : nullptr; s_Child;
              s_Child = s_Child->m_pTransformNext) {
             if (!p_Visited.insert(s_Child).second) {
@@ -1096,12 +1303,23 @@ namespace {
             ZEntityRef s_ChildRef;
             s_Child->GetID(s_ChildRef);
 
-            if (s_ChildRef && FindPrimResourceIndex(s_ChildRef).val >= 0) {
-                p_Meshes.push_back(s_ChildRef);
+            if (s_ChildRef) {
+                if (const auto s_Prim = FindPrimResourceIndex(s_ChildRef); s_Prim.val >= 0) {
+                    p_Meshes.push_back({ s_ChildRef, s_Prim, s_ChildRef, {} });
+                }
+
+                if (const auto s_Factory = s_ChildRef.GetBlueprintFactory()) {
+                    FindBodyParts(
+                        s_Factory, s_ChildRef, s_ChildRef, p_BlueprintMaterials, 0, p_Visited, p_TemplateMaterials,
+                        p_Meshes
+                    );
+                }
             }
 
             if (p_Depth < 8) {
-                FindActorMeshes(s_Child, p_Depth + 1, p_Visited, p_Meshes);
+                FindActorMeshes(
+                    s_Child, p_BlueprintMaterials, p_Depth + 1, p_Visited, p_TemplateMaterials, p_Meshes
+                );
             }
         }
     }
@@ -1121,6 +1339,8 @@ std::vector<std::string> SceneJson::WriteActorsJson(
         return s_Actors;
     }
 
+    const auto s_BlueprintMaterials = FindMaterialsOfBlueprints();
+
     for (const auto& s_ActorRef : Globals::ActorManager->m_activatedActors) {
         ZActor* s_Actor = s_ActorRef.m_pInterfaceRef;
         const ZEntityRef s_Entity = s_ActorRef.m_entityRef;
@@ -1131,18 +1351,37 @@ std::vector<std::string> SceneJson::WriteActorsJson(
             continue;
         }
 
-        std::vector<ZEntityRef> s_Meshes;
+        std::vector<ActorMesh> s_Meshes;
         std::set<ZEntityImpl*> s_Visited;
+        std::map<ZEntityImpl*, MaterialEntities> s_TemplateMaterials;
+        const ZEntityRef s_Body =
+            s_Actor->m_pInventoryHandler ? s_Actor->m_pInventoryHandler->m_rLinkedEntity.m_entityRef : ZEntityRef();
 
-        if (s_Actor->m_pInventoryHandler) {
-            if (const ZEntityRef s_Body = s_Actor->m_pInventoryHandler->m_rLinkedEntity.m_entityRef;
-                s_Body && FindPrimResourceIndex(s_Body).val >= 0) {
-                s_Meshes.push_back(s_Body);
-                s_Visited.insert(s_Body.GetEntity());
+        if (s_Body) {
+            s_Visited.insert(s_Body.GetEntity());
+        }
+
+        FindActorMeshes(
+            s_Entity.QueryInterface<ZSpatialEntity>(), s_BlueprintMaterials, 0, s_Visited, s_TemplateMaterials,
+            s_Meshes
+        );
+
+        for (auto& s_Mesh : s_Meshes) {
+            if (const auto s_It = s_TemplateMaterials.find(s_Mesh.Entity.GetEntity());
+                s_It != s_TemplateMaterials.end()) {
+                s_Mesh.Materials.insert(s_It->second.begin(), s_It->second.end());
             }
         }
 
-        FindActorMeshes(s_Entity.QueryInterface<ZSpatialEntity>(), 0, s_Visited, s_Meshes);
+        // The actor's own mesh is a plain blue figure that the game hides behind the outfit. It only stands in for an
+        // actor without one.
+        if (s_Body && std::ranges::none_of(s_Meshes, [](const ActorMesh& p_Mesh) {
+            return FindPrimResourceIndex(p_Mesh.Entity, "m_pMeshResource").val >= 0;
+        })) {
+            if (const auto s_Prim = FindPrimResourceIndex(s_Body); s_Prim.val >= 0) {
+                s_Meshes.insert(s_Meshes.begin(), { s_Body, s_Prim, s_Body, {} });
+            }
+        }
 
         std::ostringstream s_Stream;
         s_Stream << "{";
@@ -1160,14 +1399,26 @@ std::vector<std::string> SceneJson::WriteActorsJson(
 
         for (const auto& s_Mesh : s_Meshes) {
             const std::string s_PrimHash = NavKitSDKMod::CollectPrimMaterials(
-                FindPrimResourceIndex(s_Mesh), p_MatiTextures, p_PrimMatis
+                s_Mesh.Prim, p_MatiTextures, p_PrimMatis
             );
+            const auto s_Materials = FindChangedMaterials(s_Mesh, p_PrimMatis[s_PrimHash], p_MatiTextures);
             s_Stream << (s_FirstMesh ? "{" : ",{");
             s_FirstMesh = false;
             s_Stream << write_json("primHash") << ":" << write_json(s_PrimHash) << ",";
-            s_Stream << write_json("name") << ":" << write_json(Plugin()->GetEntityName(s_Mesh, false)) << ",";
+            s_Stream << write_json("name") << ":" << write_json(Plugin()->GetEntityName(s_Mesh.Entity, false)) << ",";
+
+            if (!s_Materials.empty()) {
+                s_Stream << write_json("matiHashes") << ":[";
+
+                for (size_t i = 0; i < s_Materials.size(); ++i) {
+                    s_Stream << (i ? "," : "") << write_json(s_Materials[i]);
+                }
+
+                s_Stream << "],";
+            }
+
             s_Stream << write_json("transform") << ":";
-            WriteWorldMatrix(s_Stream, s_Mesh);
+            WriteWorldMatrix(s_Stream, s_Mesh.Placement);
             s_Stream << "}";
         }
 
