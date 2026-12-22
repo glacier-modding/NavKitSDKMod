@@ -53,6 +53,13 @@ public:
     void FindNavKitSceneMeshes(bool p_OnlyCollidableMeshes, const MeshBatchCallback& p_SendMeshBatch);
     SceneEntities FindEntitiesByType(const std::string& p_EntityType, const std::string& p_Hash);
     static Quat GetWorldQuat(ZEntityRef p_Entity);
+    // The hash of the PRIM at the resource index, with the materials of its meshes and the textures of those added to
+    // the maps, which the scene sends as matis and primMatis.
+    static std::string CollectPrimMaterials(
+        ZResourceIndex p_PrimResourceIndex,
+        std::map<std::string, NavKitMatiTextures>& p_MatiTextures,
+        std::map<std::string, std::vector<std::string>>& p_PrimMatis
+    );
 
 private:
     void OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent);

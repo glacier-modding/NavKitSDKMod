@@ -28,6 +28,7 @@
 #include <Glacier/SGameUpdateEvent.h>
 #include <Glacier/TArray.h>
 #include <Glacier/ZAIAreaEntity.h>
+#include <Glacier/ZActor.h>
 #include <Glacier/ZCameraEntity.h>
 #include <Glacier/ZEntity.h>
 #include <Glacier/ZGameLoopManager.h>

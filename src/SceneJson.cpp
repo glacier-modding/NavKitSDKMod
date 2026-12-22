@@ -6,6 +6,7 @@
 #include <memory>
 #include <queue>
 #include <ranges>
+#include <set>
 #include <sstream>
 
 #include "JsonHelpers.h"
@@ -151,10 +152,15 @@ void SceneJson::SendNavKitScene(const bool p_OnlyCollidableMeshes, const INavKit
             s_SendList("backdrops", s_Backdrops);
             s_SendList("crowds", s_CrowdsJson.Crowds);
 
+            // The materials of the actors' meshes go with the scene's, so NavKit extracts their textures too.
+            auto s_AllMatiTextures = p_MatiTextures;
+            auto s_AllPrimMatis = p_PrimMatis;
+            s_SendList("actors", WriteActorsJson(s_AllMatiTextures, s_AllPrimMatis));
+
             std::ostringstream s_Matis;
             bool s_FirstMati = true;
 
-            for (const auto& [s_MatiHash, s_MatiTextureHashes] : p_MatiTextures) {
+            for (const auto& [s_MatiHash, s_MatiTextureHashes] : s_AllMatiTextures) {
                 s_Matis << (s_FirstMati ? "{" : ",{");
                 s_FirstMati = false;
                 s_Matis << write_json("hash") << ":" << write_json(s_MatiHash) << ",";
@@ -166,14 +172,14 @@ void SceneJson::SendNavKitScene(const bool p_OnlyCollidableMeshes, const INavKit
 
             p_Send("],\"matis\":[");
 
-            if (!p_MatiTextures.empty()) {
+            if (!s_AllMatiTextures.empty()) {
                 p_Send(s_Matis.str());
             }
 
             std::ostringstream s_PrimMatis;
             bool s_FirstPrim = true;
 
-            for (const auto& [s_PrimHash, s_MatiHashes] : p_PrimMatis) {
+            for (const auto& [s_PrimHash, s_MatiHashes] : s_AllPrimMatis) {
                 s_PrimMatis << (s_FirstPrim ? "{" : ",{");
                 s_FirstPrim = false;
                 s_PrimMatis << write_json("primHash") << ":" << write_json(s_PrimHash) << ",";
@@ -188,7 +194,7 @@ void SceneJson::SendNavKitScene(const bool p_OnlyCollidableMeshes, const INavKit
 
             p_Send("],\"primMatis\":[");
 
-            if (!p_PrimMatis.empty()) {
+            if (!s_AllPrimMatis.empty()) {
                 p_Send(s_PrimMatis.str());
             }
             p_Send("]}");
@@ -1043,6 +1049,136 @@ std::vector<std::string> SceneJson::WriteLightsJson(const SceneEntities& p_Light
     }
 
     return s_Lights;
+}
+
+namespace {
+    // The PRIM an entity draws, from its m_ResourceID, such as a ZGeomEntity's or a ZLinkedEntity's. -1 when it has
+    // none, or its resource is no PRIM.
+    ZResourceIndex FindPrimResourceIndex(const ZEntityRef p_Entity) {
+        const auto s_Value = p_Entity.GetProperty<ZResourcePtr>("m_ResourceID");
+
+        if (const IType* s_Type = TypeInfoOf(s_Value); s_Value.IsEmpty() || !s_Type || !s_Type->IsResource()) {
+            return ZResourceIndex(-1);
+        }
+
+        const auto* s_Resource = static_cast<const ZResourcePtr*>(s_Value.GetData());
+        const ZResourceIndex s_Index = NK_RESOURCE_INDEX(*s_Resource);
+
+        if (s_Index.val < 0) {
+            return ZResourceIndex(-1);
+        }
+
+        // The type is its four letters, in either order.
+        const auto s_ResourceType = (*NK_GLOBALS()->ResourceContainer)->m_resources[s_Index.val].resourceType;
+
+        return s_ResourceType == 'PRIM' || s_ResourceType == 'MIRP' ? s_Index : ZResourceIndex(-1);
+    }
+
+#if defined(NAVKIT_GAME_HM3)
+    std::string FormatGuid(const ZGuid& p_Guid) {
+        return std::format(
+            "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}", p_Guid.data1, p_Guid.data2,
+            p_Guid.data3, p_Guid.data4[0], p_Guid.data4[1], p_Guid.data4[2], p_Guid.data4[3], p_Guid.data4[4],
+            p_Guid.data4[5], p_Guid.data4[6], p_Guid.data4[7]
+        );
+    }
+
+    // The entities attached to the actor that draw a PRIM: its body, head and hair, and what it carries. They are
+    // made from its outfit when it spawns, so they are in no brick and not in the entity tree.
+    void FindActorMeshes(ZSpatialEntity* p_Spatial, int p_Depth, std::set<ZEntityImpl*>& p_Visited,
+        std::vector<ZEntityRef>& p_Meshes) {
+        for (ZSpatialEntity* s_Child = p_Spatial ? p_Spatial->m_pTransformChildren : nullptr; s_Child;
+             s_Child = s_Child->m_pTransformNext) {
+            if (!p_Visited.insert(s_Child).second) {
+                continue;
+            }
+
+            ZEntityRef s_ChildRef;
+            s_Child->GetID(s_ChildRef);
+
+            if (s_ChildRef && FindPrimResourceIndex(s_ChildRef).val >= 0) {
+                p_Meshes.push_back(s_ChildRef);
+            }
+
+            if (p_Depth < 8) {
+                FindActorMeshes(s_Child, p_Depth + 1, p_Visited, p_Meshes);
+            }
+        }
+    }
+#endif
+}
+
+// The scene's actors where they stand now, with what they wear: a camera sequence is framed on them. Their meshes are
+// in the pose they are modelled in, as the game keeps the bones of its characters to itself.
+std::vector<std::string> SceneJson::WriteActorsJson(
+    std::map<std::string, NavKitMatiTextures>& p_MatiTextures,
+    std::map<std::string, std::vector<std::string>>& p_PrimMatis
+) {
+    std::vector<std::string> s_Actors;
+
+#if defined(NAVKIT_GAME_HM3)
+    if (!Globals::ActorManager) {
+        return s_Actors;
+    }
+
+    for (const auto& s_ActorRef : Globals::ActorManager->m_activatedActors) {
+        ZActor* s_Actor = s_ActorRef.m_pInterfaceRef;
+        const ZEntityRef s_Entity = s_ActorRef.m_entityRef;
+
+        // Actors that are not enabled are the game's spare ones, kept out of the level until a crowd or a spawner
+        // needs them.
+        if (!s_Actor || !s_Entity || !s_Actor->m_bEnabled) {
+            continue;
+        }
+
+        std::vector<ZEntityRef> s_Meshes;
+        std::set<ZEntityImpl*> s_Visited;
+
+        if (s_Actor->m_pInventoryHandler) {
+            if (const ZEntityRef s_Body = s_Actor->m_pInventoryHandler->m_rLinkedEntity.m_entityRef;
+                s_Body && FindPrimResourceIndex(s_Body).val >= 0) {
+                s_Meshes.push_back(s_Body);
+                s_Visited.insert(s_Body.GetEntity());
+            }
+        }
+
+        FindActorMeshes(s_Entity.QueryInterface<ZSpatialEntity>(), 0, s_Visited, s_Meshes);
+
+        std::ostringstream s_Stream;
+        s_Stream << "{";
+        WriteEntityIdentity(s_Stream, s_Entity);
+        s_Stream << write_json("actorName") << ":" << write_json(std::string(s_Actor->m_sActorName.c_str())) << ",";
+        s_Stream << write_json("outfit") << ":" << write_json(FormatGuid(s_Actor->m_OutfitRepositoryID)) << ",";
+        s_Stream << write_json("charset") << ":" << s_Actor->m_nOutfitCharset << ",";
+        s_Stream << write_json("variation") << ":" << s_Actor->m_nOutfitVariation << ",";
+        s_Stream << write_json("alive") << ":" << (s_Actor->m_bAlive ? "true" : "false") << ",";
+        s_Stream << write_json("transform") << ":";
+        WriteWorldMatrix(s_Stream, s_Entity);
+        s_Stream << "," << write_json("meshes") << ":[";
+
+        bool s_FirstMesh = true;
+
+        for (const auto& s_Mesh : s_Meshes) {
+            const std::string s_PrimHash = NavKitSDKMod::CollectPrimMaterials(
+                FindPrimResourceIndex(s_Mesh), p_MatiTextures, p_PrimMatis
+            );
+            s_Stream << (s_FirstMesh ? "{" : ",{");
+            s_FirstMesh = false;
+            s_Stream << write_json("primHash") << ":" << write_json(s_PrimHash) << ",";
+            s_Stream << write_json("name") << ":" << write_json(Plugin()->GetEntityName(s_Mesh, false)) << ",";
+            s_Stream << write_json("transform") << ":";
+            WriteWorldMatrix(s_Stream, s_Mesh);
+            s_Stream << "}";
+        }
+
+        s_Stream << "]}";
+        s_Actors.push_back(s_Stream.str());
+    }
+
+    Logger::Info("[NavKitSDKMod] Found {} actors.", s_Actors.size());
+#endif
+
+    return s_Actors;
 }
 
 std::vector<std::string> SceneJson::WriteTerrainsJson(const SceneEntities& p_TerrainEntities) {

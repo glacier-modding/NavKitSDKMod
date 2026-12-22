@@ -266,6 +266,112 @@ namespace {
     }
 }
 
+std::string NavKitSDKMod::CollectPrimMaterials(
+    const ZResourceIndex p_PrimResourceIndex,
+    std::map<std::string, NavKitMatiTextures>& p_MatiTextures,
+    std::map<std::string, std::vector<std::string>>& p_PrimMatis
+) {
+    const auto s_PrimResourceInfo =
+        (*NK_GLOBALS()->ResourceContainer)->m_resources[p_PrimResourceIndex.val];
+    const auto s_PrimResourceId = s_PrimResourceInfo.rid.GetID();
+    std::string s_PrimHash{ std::format("{:016X}", s_PrimResourceId) };
+
+    TArray<uint8_t> s_Flags;
+    TArray<ZResourceIndex> s_Indices;
+    std::vector<std::string> s_MatiTextures;
+    NK_FUNCTIONS()->ZResourceContainer_GetResourceReferences->Call(
+        *NK_GLOBALS()->ResourceContainer, p_PrimResourceIndex, s_Indices, s_Flags
+    );
+    std::vector<std::string> s_PrimMatis;
+
+    for (auto s_MatiResourceIndex : s_Indices) {
+        if (s_MatiResourceIndex.val == -1) {
+            s_PrimMatis.push_back("");
+            continue;
+        }
+
+        // A character's PRIM refers to more than its materials. The others keep their places, as the meshes' material
+        // indices count them.
+        const auto s_ReferenceType = (*NK_GLOBALS()->ResourceContainer)->m_resources[s_MatiResourceIndex.val].resourceType;
+
+        if (s_ReferenceType != 'MATI' && s_ReferenceType != 'ITAM') {
+            s_PrimMatis.push_back("");
+            continue;
+        }
+
+        const ZRuntimeResourceID s_MatiRuntimeResourceID = (*NK_GLOBALS()->ResourceContainer)->m_resources[s_MatiResourceIndex.val].rid;
+        TResourcePtr<ZRenderMaterialInstance> s_MatiResource;
+        NK_GLOBALS()->ResourceManager->GetResourcePtr(s_MatiResource, s_MatiRuntimeResourceID, 0);
+        const auto& s_RenderMaterialInstance = s_MatiResource.GetResource();
+
+        std::string s_MatiHash = std::format("{:016X}", s_MatiRuntimeResourceID.GetID());
+        std::string s_DiffuseTexturePropertyName;
+        std::string s_NormalTexturePropertyName;
+        std::string s_SpecularTexturePropertyName;
+        NavKitMatiTextures s_MeshMatiTextures = NavKitMatiTextures();
+
+        if (s_RenderMaterialInstance && s_RenderMaterialInstance->m_pEffect) {
+            for (const auto& s_SemanticStringPair : s_RenderMaterialInstance->m_pEffect->m_SemanticStringPairs) {
+                if (s_SemanticStringPair.m_ShaderParameterName == "mapDiffuse") {
+                    s_DiffuseTexturePropertyName = s_SemanticStringPair.m_MaterialPropertyName;
+                }
+
+                if (s_SemanticStringPair.m_ShaderParameterName == "mapNormal") {
+                    s_NormalTexturePropertyName = s_SemanticStringPair.m_MaterialPropertyName;
+                }
+
+                if (s_SemanticStringPair.m_ShaderParameterName == "mapSpecular") {
+                    s_SpecularTexturePropertyName = s_SemanticStringPair.m_MaterialPropertyName;
+                }
+            }
+
+            if (!s_RenderMaterialInstance->m_TextureInfo.empty()) {
+                uint32_t s_NormalTextureReferenceIndex = -1;
+                uint32_t s_SpecularTextureReferenceIndex = -1;
+                uint32_t s_DiffuseTextureReferenceIndex = -1;
+                const ZResourceContainer::SResourceInfo& s_MaterialInstanceResourceInfo = s_MatiResource.GetResourceInfo();
+
+                for (const auto& s_TextureInfo : s_RenderMaterialInstance->m_TextureInfo) {
+                    if (NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == s_DiffuseTexturePropertyName || NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == "mapTexture2D_01") {
+                        s_DiffuseTextureReferenceIndex = s_TextureInfo.nResourceOffset;
+                    }
+                    else if (NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == s_NormalTexturePropertyName || NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == "mapTexture2DNormal_01") {
+                        s_NormalTextureReferenceIndex = s_TextureInfo.nResourceOffset;
+                    }
+                    else if (NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == s_SpecularTexturePropertyName || NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == "mapTexture2D_03") {
+                        s_SpecularTextureReferenceIndex = s_TextureInfo.nResourceOffset;
+                    }
+                }
+
+                if (s_DiffuseTextureReferenceIndex != -1) {
+                    const uint32_t s_DiffuseTextureResourceIndex = (*NK_GLOBALS()->ResourceContainer)->m_references[s_MaterialInstanceResourceInfo.firstReferenceIndex + s_DiffuseTextureReferenceIndex].index;
+                    const ZRuntimeResourceID s_DiffuseTextureRuntimeResourceID = (*NK_GLOBALS()->ResourceContainer)->m_resources[s_DiffuseTextureResourceIndex].rid;
+                    s_MeshMatiTextures.m_DiffuseTextureHash = std::format("{:016X}", s_DiffuseTextureRuntimeResourceID.GetID());
+                }
+
+                if (s_NormalTextureReferenceIndex != -1) {
+                    const uint32_t s_NormalTextureResourceIndex = (*NK_GLOBALS()->ResourceContainer)->m_references[s_MaterialInstanceResourceInfo.firstReferenceIndex + s_NormalTextureReferenceIndex].index;
+                    const ZRuntimeResourceID s_NormalTextureRuntimeResourceID = (*NK_GLOBALS()->ResourceContainer)->m_resources[s_NormalTextureResourceIndex].rid;
+                    s_MeshMatiTextures.m_NormalTextureHash = std::format("{:016X}", s_NormalTextureRuntimeResourceID.GetID());
+                }
+
+                if (s_SpecularTextureReferenceIndex != -1) {
+                    const uint32_t s_SpecularTextureResourceIndex = (*NK_GLOBALS()->ResourceContainer)->m_references[s_MaterialInstanceResourceInfo.firstReferenceIndex + s_SpecularTextureReferenceIndex].index;
+                    const ZRuntimeResourceID s_SpecularTextureRuntimeResourceID = (*NK_GLOBALS()->ResourceContainer)->m_resources[s_SpecularTextureResourceIndex].rid;
+                    s_MeshMatiTextures.m_SpecularTextureHash = std::format("{:016X}", s_SpecularTextureRuntimeResourceID.GetID());
+                }
+            }
+        }
+
+        p_MatiTextures[s_MatiHash] = s_MeshMatiTextures;
+        s_PrimMatis.push_back(s_MatiHash);
+    }
+
+    p_PrimMatis[s_PrimHash] = s_PrimMatis;
+
+    return s_PrimHash;
+}
+
 void NavKitSDKMod::FindZGeomEntityMesh(
     std::vector<NavKitMeshEntity>& p_Entities,
     const std::shared_ptr<EntityTreeNode>& p_Node,
@@ -306,94 +412,7 @@ void NavKitSDKMod::FindZGeomEntityMesh(
         std::string s_TbluHashString =
             std::format("<{:08X}{:08X}>", p_Node->BlueprintFactory.m_IDHigh, p_Node->BlueprintFactory.m_IDLow);
 
-        const auto s_PrimResourceInfo =
-            (*NK_GLOBALS()->ResourceContainer)->m_resources[s_GeomEntityResourceIndex.val];
-        const auto s_PrimResourceId = s_PrimResourceInfo.rid.GetID();
-        std::string s_PrimHash{ std::format("{:016X}", s_PrimResourceId) };
-
-        TArray<uint8_t> s_Flags;
-        TArray<ZResourceIndex> s_Indices;
-        std::vector<std::string> s_MatiTextures;
-        NK_FUNCTIONS()->ZResourceContainer_GetResourceReferences->Call(
-            *NK_GLOBALS()->ResourceContainer, s_GeomEntityResourceIndex, s_Indices, s_Flags
-        );
-        std::vector<std::string> s_PrimMatis;
-
-        for (auto s_MatiResourceIndex : s_Indices) {
-            if (s_MatiResourceIndex.val == -1) {
-                s_PrimMatis.push_back("");
-                continue;
-            }
-
-            const ZRuntimeResourceID s_MatiRuntimeResourceID = (*NK_GLOBALS()->ResourceContainer)->m_resources[s_MatiResourceIndex.val].rid;
-            TResourcePtr<ZRenderMaterialInstance> s_MatiResource;
-            NK_GLOBALS()->ResourceManager->GetResourcePtr(s_MatiResource, s_MatiRuntimeResourceID, 0);
-            const auto& s_RenderMaterialInstance = s_MatiResource.GetResource();
-
-            std::string s_MatiHash = std::format("{:016X}", s_MatiRuntimeResourceID.GetID());
-            std::string s_DiffuseTexturePropertyName;
-            std::string s_NormalTexturePropertyName;
-            std::string s_SpecularTexturePropertyName;
-            NavKitMatiTextures s_MeshMatiTextures = NavKitMatiTextures();
-
-            if (s_RenderMaterialInstance) {
-                for (const auto& s_SemanticStringPair : s_RenderMaterialInstance->m_pEffect->m_SemanticStringPairs) {
-                    if (s_SemanticStringPair.m_ShaderParameterName == "mapDiffuse") {
-                        s_DiffuseTexturePropertyName = s_SemanticStringPair.m_MaterialPropertyName;
-                    }
-
-                    if (s_SemanticStringPair.m_ShaderParameterName == "mapNormal") {
-                        s_NormalTexturePropertyName = s_SemanticStringPair.m_MaterialPropertyName;
-                    }
-
-                    if (s_SemanticStringPair.m_ShaderParameterName == "mapSpecular") {
-                        s_SpecularTexturePropertyName = s_SemanticStringPair.m_MaterialPropertyName;
-                    }
-                }
-
-                if (!s_RenderMaterialInstance->m_TextureInfo.empty()) {
-                    uint32_t s_NormalTextureReferenceIndex = -1;
-                    uint32_t s_SpecularTextureReferenceIndex = -1;
-                    uint32_t s_DiffuseTextureReferenceIndex = -1;
-                    const ZResourceContainer::SResourceInfo& s_MaterialInstanceResourceInfo = s_MatiResource.GetResourceInfo();
-
-                    for (const auto& s_TextureInfo : s_RenderMaterialInstance->m_TextureInfo) {
-                        if (NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == s_DiffuseTexturePropertyName || NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == "mapTexture2D_01") {
-                            s_DiffuseTextureReferenceIndex = s_TextureInfo.nResourceOffset;
-                        }
-                        else if (NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == s_NormalTexturePropertyName || NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == "mapTexture2DNormal_01") {
-                            s_NormalTextureReferenceIndex = s_TextureInfo.nResourceOffset;
-                        }
-                        else if (NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == s_SpecularTexturePropertyName || NK_MATI_TEXTURE_NAME(s_RenderMaterialInstance, s_TextureInfo) == "mapTexture2D_03") {
-                            s_SpecularTextureReferenceIndex = s_TextureInfo.nResourceOffset;
-                        }
-                    }
-
-                    if (s_DiffuseTextureReferenceIndex != -1) {
-                        const uint32_t s_DiffuseTextureResourceIndex = (*NK_GLOBALS()->ResourceContainer)->m_references[s_MaterialInstanceResourceInfo.firstReferenceIndex + s_DiffuseTextureReferenceIndex].index;
-                        const ZRuntimeResourceID s_DiffuseTextureRuntimeResourceID = (*NK_GLOBALS()->ResourceContainer)->m_resources[s_DiffuseTextureResourceIndex].rid;
-                        s_MeshMatiTextures.m_DiffuseTextureHash = std::format("{:016X}", s_DiffuseTextureRuntimeResourceID.GetID());
-                    }
-
-                    if (s_NormalTextureReferenceIndex != -1) {
-                        const uint32_t s_NormalTextureResourceIndex = (*NK_GLOBALS()->ResourceContainer)->m_references[s_MaterialInstanceResourceInfo.firstReferenceIndex + s_NormalTextureReferenceIndex].index;
-                        const ZRuntimeResourceID s_NormalTextureRuntimeResourceID = (*NK_GLOBALS()->ResourceContainer)->m_resources[s_NormalTextureResourceIndex].rid;
-                        s_MeshMatiTextures.m_NormalTextureHash = std::format("{:016X}", s_NormalTextureRuntimeResourceID.GetID());
-                    }
-
-                    if (s_SpecularTextureReferenceIndex != -1) {
-                        const uint32_t s_SpecularTextureResourceIndex = (*NK_GLOBALS()->ResourceContainer)->m_references[s_MaterialInstanceResourceInfo.firstReferenceIndex + s_SpecularTextureReferenceIndex].index;
-                        const ZRuntimeResourceID s_SpecularTextureRuntimeResourceID = (*NK_GLOBALS()->ResourceContainer)->m_resources[s_SpecularTextureResourceIndex].rid;
-                        s_MeshMatiTextures.m_SpecularTextureHash = std::format("{:016X}", s_SpecularTextureRuntimeResourceID.GetID());
-                    }
-                }
-            }
-
-            p_MatiTextures[s_MatiHash] = s_MeshMatiTextures;
-            s_PrimMatis.push_back(s_MatiHash);
-        }
-
-        p_PrimMatis[s_PrimHash] = s_PrimMatis;
+        const std::string s_PrimHash = CollectPrimMaterials(s_GeomEntityResourceIndex, p_MatiTextures, p_PrimMatis);
 
         Logger::Debug(
             "[NavKitSDKMod] Found {}. ID: {} TBLU: {} PRIM: {} ALOC: {}",

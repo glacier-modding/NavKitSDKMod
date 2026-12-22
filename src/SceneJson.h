@@ -8,6 +8,7 @@
 
 #include "Game.h"
 #include "NavKitGame.h"
+#include "NavKitScene.h"
 
 // Writes the scene NavKit gets, and the entities in it, as JSON. HITMAN 3 and 007 First Light share it.
 class SceneJson {
@@ -46,6 +47,10 @@ private:
     static std::vector<std::string> WriteScattersJson(const SceneEntities& p_ScatterEntities);
     static std::vector<std::string> WriteVoxelSpacesJson(const SceneEntities& p_VoxelSpaceEntities);
     static std::vector<std::string> WriteLightsJson(const SceneEntities& p_LightEntities);
+    static std::vector<std::string> WriteActorsJson(
+        std::map<std::string, NavKitMatiTextures>& p_MatiTextures,
+        std::map<std::string, std::vector<std::string>>& p_PrimMatis
+    );
     static std::vector<std::string> WriteTerrainsJson(const SceneEntities& p_TerrainEntities);
     static void WriteEntityProperties(std::ostream& p_Stream, ZEntityRef p_Entity);
     static std::string WriteCrowdEntity(ZEntityRef p_Crowd, const CrowdVolumeIndices& p_VolumeIndices);
