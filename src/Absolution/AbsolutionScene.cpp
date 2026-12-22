@@ -462,6 +462,42 @@ std::vector<std::string> AbsolutionScene::WriteRooms() const {
     return s_Rooms;
 }
 
+// The pathfinding boxes (ZPFBoxEntity) that shape the navmesh: those that include or exclude collision, and the regions
+// whose area gets the box's region mask (ERegionMask), which SetPathRegionCost entities change the path cost of. Boxes
+// that create collision or that the navmesh ignores are left out, as NavKit has no use for them.
+std::vector<std::string> AbsolutionScene::WritePathfinderBoxes() const {
+    // EPathFinderBoxType, by value, as HITMAN 3 names them.
+    constexpr std::array<const char*, 5> c_BoxTypes = {
+        "PFBT_INCLUDE_MESH_COLLISION", "PFBT_EXCLUDE_MESH_COLLISION", "", "PFBT_REGION", ""
+    };
+    std::vector<std::string> s_Boxes;
+
+    for (const Entity* s_Entity : FindEntities("ZPFBoxEntity")) {
+        const auto s_Size = ReadProperty<SVector3>(s_Entity->Ref, "m_vGlobalSize");
+        const int32_t s_Type = ReadProperty<int32_t>(s_Entity->Ref, "m_eType").value_or(3);
+
+        if (!s_Size || !s_Entity->Ref.QueryInterfacePtr<ZSpatialEntity>() || s_Type < 0 ||
+            static_cast<size_t>(s_Type) >= c_BoxTypes.size() || !*c_BoxTypes[s_Type]) {
+            continue;
+        }
+
+        std::string s_Mask;
+
+        if (s_Type == 3) {
+            s_Mask = R"(,"regionMask":)" +
+                write_json(static_cast<uint32_t>(ReadProperty<int32_t>(s_Entity->Ref, "m_eRegionMask").value_or(1)));
+        }
+
+        s_Boxes.push_back(
+            "{" + WriteIdentityJson(EntityId(*s_Entity), s_Entity->Name, s_Entity->Ref) +
+            R"("type":{"type":"EPathFinderBoxType","data":)" + write_json(std::string(c_BoxTypes[s_Type])) +
+            R"(},"scale":{"type":"SVector3","data":)" + WriteVector3Json(*s_Size) + "}" + s_Mask + "}"
+        );
+    }
+
+    return s_Boxes;
+}
+
 // The boxes that add to a room (ZRoomIncludeEntity) or cut from it (ZRoomExcludeEntity), each a child of its room.
 std::vector<std::string> AbsolutionScene::WriteRoomVolumes() const {
     const Rooms s_Rooms = FindRooms();
@@ -844,7 +880,14 @@ void AbsolutionScene::Send(
 
     s_Flush();
 
-    p_Send("],\"pfBoxes\":[],\"pfSeedPoints\":[");
+    const std::vector<std::string> s_PfBoxes = WritePathfinderBoxes();
+    p_Send("],\"pfBoxes\":[");
+
+    for (size_t i = 0; i < s_PfBoxes.size(); ++i) {
+        p_Send(i == 0 ? s_PfBoxes[i] : "," + s_PfBoxes[i]);
+    }
+
+    p_Send("],\"pfSeedPoints\":[");
 
     for (size_t i = 0; i < p_SeedPoints.size(); ++i) {
         p_Send(i == 0 ? p_SeedPoints[i] : "," + p_SeedPoints[i]);

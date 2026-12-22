@@ -88,6 +88,7 @@ private:
     std::vector<std::string> WriteRooms() const;
     std::vector<std::string> WriteRoomVolumes() const;
     std::vector<std::string> WriteGates() const;
+    std::vector<std::string> WritePathfinderBoxes() const;
 
     // The crowds, and the boxes and spheres that they refer to by index.
     struct Crowds {

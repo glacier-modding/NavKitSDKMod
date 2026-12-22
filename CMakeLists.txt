@@ -88,7 +88,7 @@ elseif (NAVKIT_GAME STREQUAL "KNT")
 else ()
     # Find latest version at https://github.com/pavledev/HitmanAbsolutionSDK/releases (one with DevPkg-HitmanAbsolutionSDK.zip)
     # Set HMASDK_DIR variable to a local directory with an extracted DevPkg-HitmanAbsolutionSDK to use a local copy.
-    set(HMASDK_VER "v2.0.0")
+    set(HMASDK_VER "v2.1.0")
     include(cmake/setup-hmasdk.cmake)
     set(NAVKITSDKMOD_SDK_TARGET NavKitHitmanAbsolutionSDK)
 endif ()
