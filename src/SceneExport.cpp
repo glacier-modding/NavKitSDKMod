@@ -243,15 +243,29 @@ namespace {
 #if defined(NAVKIT_GAME_HM3)
         return s_Spatial && s_Spatial->m_bVisible && !s_Spatial->m_bParentHidden;
 #else
-        // First Light's SDK does not map the visibility flags of ZSpatialEntity, so it is read from the property.
+        // First Light's SDK does not map the visibility flags of ZSpatialEntity, so it is read from the properties of
+        // the entity and its parents, which hide what is attached to them.
         if (!s_Spatial) {
             return false;
         }
 
-        if (const auto s_Visible = p_Entity.GetProperty<bool>("m_bVisible"); !s_Visible.IsEmpty()) {
-            if (const bool* s_IsVisible = s_Visible.As<bool>(); s_IsVisible && !*s_IsVisible) {
-                return false;
+        ZEntityRef s_Entity = p_Entity;
+
+        for (int i = 0; i < 64 && s_Entity; ++i) {
+            if (const auto s_Visible = s_Entity.GetProperty<bool>("m_bVisible"); !s_Visible.IsEmpty()) {
+                if (const bool* s_IsVisible = s_Visible.As<bool>(); s_IsVisible && !*s_IsVisible) {
+                    return false;
+                }
             }
+
+            const auto s_Parent = s_Entity.GetProperty<TEntityRef<ZSpatialEntity>>("m_eidParent");
+            const auto* s_ParentRef = s_Parent.IsEmpty() ? nullptr : s_Parent.As<TEntityRef<ZSpatialEntity>>();
+
+            if (!s_ParentRef) {
+                break;
+            }
+
+            s_Entity = s_ParentRef->m_entityRef;
         }
 
         return true;

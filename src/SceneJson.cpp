@@ -62,6 +62,11 @@ void SceneJson::SendNavKitScene(const bool p_OnlyCollidableMeshes, const INavKit
                         p_Stream << write_json("roomFolderName") << ":" << write_json(s_FolderName) << ",";
                         p_Stream << write_json("isWater") << ":" << (s_IsWater ? "true" : "false") << ",";
 
+                        // What only blocks light, sight or movement, or shows up later.
+                        if (!s_IsVisible) {
+                            p_Stream << write_json("visible") << ":false,";
+                        }
+
                         // The template and blueprint the mesh's entity is made from, which a Glacier brick needs.
                         if (const auto [s_FactoryId, s_BlueprintId] = Plugin()->GetEntityFactoryResourceIds(s_Entity);
                             s_FactoryId != 0 && s_BlueprintId != 0) {
