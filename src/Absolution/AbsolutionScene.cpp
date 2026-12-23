@@ -914,8 +914,8 @@ void AbsolutionScene::Send(
     // The sections of HITMAN 3's scene that Absolution has no entities for, so the scene has the same shape.
     for (const char* s_Key : {
              "aiAreaWorld", "aiArea",
-             "volumeShapes", "mapSpaceConfigs", "uiControls", "scatters", "voxelSpaces", "backdrops", "matis",
-             "primMatis"
+             "volumeShapes", "mapSpaceConfigs", "uiControls", "scatters", "voxelSpaces", "backdrops", "decorations",
+             "matis", "primMatis"
          }) {
         p_Send(std::format("],\"{}\":[", s_Key));
     }

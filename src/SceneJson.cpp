@@ -26,6 +26,7 @@ void SceneJson::SendNavKitScene(const bool p_OnlyCollidableMeshes, const INavKit
 
     bool s_AnyMeshSent = false;
     std::vector<std::string> s_Backdrops;
+    std::vector<std::string> s_Decorations;
     int s_TotalMeshesSent = 0;
     int s_LastLoggedMilestone = 0;
 
@@ -52,7 +53,7 @@ void SceneJson::SendNavKitScene(const bool p_OnlyCollidableMeshes, const INavKit
                 }
 
                 for (const auto& [s_AlocHash, s_PrimHash, s_Quat, s_RoomName, s_FolderName, s_Entity, s_IsWater,
-                         s_IsBackdrop, s_IsCollidable] : p_Entities) {
+                         s_IsBackdrop, s_IsCollidable, s_IsVisible, s_IsBreakable] : p_Entities) {
                     const auto s_WriteMesh = [&](std::ostream& p_Stream) {
                         p_Stream << "{";
                         p_Stream << write_json("alocHash") << ":" << write_json(s_AlocHash) << ",";
@@ -75,13 +76,20 @@ void SceneJson::SendNavKitScene(const bool p_OnlyCollidableMeshes, const INavKit
                         WriteEntityTransforms(p_Stream, s_Quat, s_Entity);
                         p_Stream << "}";
                     };
-                    const bool s_IsExcluded = IsExcludedFromNavMeshExport(s_Entity);
+                    const bool s_IsExcluded = s_IsBreakable || IsExcludedFromNavMeshExport(s_Entity);
 
                     // What is seen around the level but is no part of its collision goes to a list of its own.
-                    if (s_IsBackdrop && (s_IsExcluded || !s_IsCollidable)) {
+                    if (s_IsBackdrop && !s_IsBreakable && (s_IsExcluded || !s_IsCollidable)) {
                         std::ostringstream s_BackdropJson;
                         s_WriteMesh(s_BackdropJson);
                         s_Backdrops.push_back(s_BackdropJson.str());
+                    }
+                    else if (s_IsExcluded && s_IsVisible && !p_OnlyCollidableMeshes) {
+                        // What is seen in the level but left out of its navmesh, such as lamps and breakable
+                        // glass walls. A brick needs these too.
+                        std::ostringstream s_DecorationJson;
+                        s_WriteMesh(s_DecorationJson);
+                        s_Decorations.push_back(s_DecorationJson.str());
                     }
 
                     if (s_IsExcluded || (p_OnlyCollidableMeshes && !s_IsCollidable && !s_IsWater)) {
@@ -150,6 +158,7 @@ void SceneJson::SendNavKitScene(const bool p_OnlyCollidableMeshes, const INavKit
             s_SendList("lights", WriteLightsJson(Plugin()->FindEntitiesByType("ZLightEntity", "00119FD1EA6695E5")));
             s_SendList("terrains", WriteTerrainsJson(Plugin()->FindEntitiesByType("ZTerrainEntity", "00094AB2EBD7007C")));
             s_SendList("backdrops", s_Backdrops);
+            s_SendList("decorations", s_Decorations);
             s_SendList("crowds", s_CrowdsJson.Crowds);
 
             // The materials of the actors' meshes go with the scene's, so NavKit extracts their textures too.

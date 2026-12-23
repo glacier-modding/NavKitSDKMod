@@ -25,7 +25,9 @@ struct NavKitMeshEntity {
         const ZEntityRef m_Entity,
         const bool m_IsWater = false,
         const bool m_IsBackdrop = false,
-        const bool m_IsCollidable = true
+        const bool m_IsCollidable = true,
+        const bool m_IsVisible = true,
+        const bool m_IsBreakable = false
     ) :
         m_AlocHash(std::move(m_AlocHash)),
         m_PrimHash(std::move(m_PrimHash)),
@@ -35,7 +37,9 @@ struct NavKitMeshEntity {
         m_Entity(m_Entity),
         m_IsWater(m_IsWater),
         m_IsBackdrop(m_IsBackdrop),
-        m_IsCollidable(m_IsCollidable) {}
+        m_IsCollidable(m_IsCollidable),
+        m_IsVisible(m_IsVisible),
+        m_IsBreakable(m_IsBreakable) {}
 
     std::string m_AlocHash;
     std::string m_PrimHash;
@@ -50,4 +54,7 @@ struct NavKitMeshEntity {
     // land around the level on the map.
     bool m_IsBackdrop;
     bool m_IsCollidable;
+    bool m_IsVisible;
+    // Breaks into pieces. NavKit gets these for bricks only.
+    bool m_IsBreakable;
 };

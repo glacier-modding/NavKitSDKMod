@@ -224,19 +224,24 @@ std::pair<std::string, std::string> NavKitSDKMod::FindRoomForEntity(
 }
 
 namespace {
-    // Whether a mesh is visible and at least this wide, in metres.
+    // Whether entities of this type are First Light's meshes that break into pieces, such as glass walls. They are sent
+    // for its bricks only: the navmesh is built without them.
+    bool IsBreakableMesh(const char* p_EntityType) {
+#if defined(NAVKIT_GAME_KNT)
+        return strcmp(p_EntityType, "ZLinkedEntity") == 0;
+#else
+        return false;
+#endif
+    }
+
+    // Visible meshes at least this wide, in metres, are drawn around the level on the map.
     constexpr float c_BackdropWidth = 8.f;
 
-    bool IsBackdrop(const ZEntityRef p_Entity) {
-        auto* s_Spatial = p_Entity.QueryInterface<ZSpatialEntity>();
+    bool IsVisible(const ZEntityRef p_Entity) {
+        const auto* s_Spatial = p_Entity.QueryInterface<ZSpatialEntity>();
 
 #if defined(NAVKIT_GAME_HM3)
-        if (!s_Spatial || !s_Spatial->m_bVisible || s_Spatial->m_bParentHidden) {
-            return false;
-        }
-
-        float4 s_Min, s_Max;
-        s_Spatial->CalculateBounds(s_Min, s_Max, 1, 0);
+        return s_Spatial && s_Spatial->m_bVisible && !s_Spatial->m_bParentHidden;
 #else
         // First Light's SDK does not map the visibility flags of ZSpatialEntity, so it is read from the property.
         if (!s_Spatial) {
@@ -249,7 +254,18 @@ namespace {
             }
         }
 
+        return true;
+#endif
+    }
+
+    // Whether a visible mesh is at least c_BackdropWidth wide.
+    bool IsBackdrop(const ZEntityRef p_Entity) {
+        auto* s_Spatial = p_Entity.QueryInterface<ZSpatialEntity>();
         float4 s_Min, s_Max;
+
+#if defined(NAVKIT_GAME_HM3)
+        s_Spatial->CalculateBounds(s_Min, s_Max, 1, 0);
+#else
         s_Spatial->CalculateBounds(s_Min, s_Max);
 #endif
         const SMatrix s_Matrix = s_Spatial->GetObjectToWorldMatrix();
@@ -424,7 +440,8 @@ void NavKitSDKMod::FindZGeomEntityMesh(
     // Water surfaces rarely have collision, but NavKit needs them even when it only asks for collidable meshes: it
     // keeps them out of the navmesh and draws them as water on the map.
     const bool s_IsCollidable = !s_AlocHash.empty() && s_AlocHash != "null";
-    const bool s_IsBackdrop = IsBackdrop(p_Node->Entity);
+    const bool s_IsVisible = IsVisible(p_Node->Entity);
+    const bool s_IsBackdrop = s_IsVisible && IsBackdrop(p_Node->Entity);
 
     if (!s_IsWater && !s_IsBackdrop && p_OnlyCollidableMeshes && !s_IsCollidable) {
         return;
@@ -470,7 +487,9 @@ void NavKitSDKMod::FindZGeomEntityMesh(
                 p_Node->Entity,
                 s_IsWater,
                 s_IsBackdrop,
-                s_IsCollidable
+                s_IsCollidable,
+                s_IsVisible,
+                IsBreakableMesh((*p_Node->Entity->GetType()->m_pInterfaceData)[0].m_Type->GetTypeInfo()->pszTypeName)
             );
         p_Entities.push_back(s_Entity);
     }
@@ -481,12 +500,23 @@ void NavKitSDKMod::FindZPrimitiveProxyEntityMesh(
     const std::shared_ptr<EntityTreeNode>& p_Node,
     const TArray<SInterfaceData>& p_Interfaces,
     const std::unordered_map<std::string, std::string>& p_RoomNameToFolderName,
+    std::map<std::string, NavKitMatiTextures>& p_MatiTextures,
+    std::map<std::string, std::vector<std::string>>& p_PrimMatis,
     bool p_OnlyCollidableMeshes
 ) {
     std::string s_Id = std::format("{:016x}", p_Node->Entity->GetType()->m_nEntityID);
     std::string s_PrimHash =
         std::format("<{:08X}{:08X}>", p_Node->BlueprintFactory.m_IDHigh, p_Node->BlueprintFactory.m_IDLow);
-    // TODO: Check if the prim hash is needed here
+
+#if defined(NAVKIT_GAME_KNT)
+    // First Light draws whole walls and pillars with these, from a PRIM of their own.
+    if (const auto* s_GeomEntity = p_Node->Entity.QueryInterface<ZGeomEntity>()) {
+        if (const ZResourceIndex s_PrimResourceIndex(NK_RESOURCE_INDEX(s_GeomEntity->m_ResourceID));
+            s_PrimResourceIndex.val != -1) {
+            s_PrimHash = CollectPrimMaterials(s_PrimResourceIndex, p_MatiTextures, p_PrimMatis);
+        }
+    }
+#endif
 
     bool s_IsWater = false;
 
@@ -598,7 +628,8 @@ void NavKitSDKMod::FindNavKitSceneMeshes(const bool p_OnlyCollidableMeshes, cons
                 continue;
             }
 
-            if (const char* s_EntityType = s_TypeInfo->pszTypeName; strcmp(s_EntityType, "ZGeomEntity") == 0) {
+            if (const char* s_EntityType = s_TypeInfo->pszTypeName;
+                strcmp(s_EntityType, "ZGeomEntity") == 0 || IsBreakableMesh(s_EntityType)) {
                 FindZGeomEntityMesh(
                     s_Entities, s_Node, s_Interfaces, s_RoomNameToFolderName, s_MatiTextures, s_PrimMatis,
                     p_OnlyCollidableMeshes
@@ -606,7 +637,8 @@ void NavKitSDKMod::FindNavKitSceneMeshes(const bool p_OnlyCollidableMeshes, cons
             }
             else if (strcmp(s_EntityType, "ZPrimitiveProxyEntity") == 0) {
                 FindZPrimitiveProxyEntityMesh(
-                    s_Entities, s_Node, s_Interfaces, s_RoomNameToFolderName, p_OnlyCollidableMeshes
+                    s_Entities, s_Node, s_Interfaces, s_RoomNameToFolderName, s_MatiTextures, s_PrimMatis,
+                    p_OnlyCollidableMeshes
                 );
             }
 

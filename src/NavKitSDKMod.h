@@ -97,6 +97,8 @@ private:
         const std::shared_ptr<EntityTreeNode>& p_Node,
         const TArray<SInterfaceData>& p_Interfaces,
         const std::unordered_map<std::string, std::string>& p_RoomNameToFolderName,
+        std::map<std::string, NavKitMatiTextures>& p_MatiTextures,
+        std::map<std::string, std::vector<std::string>>& p_PrimMatis,
         bool p_OnlyCollidableMeshes
     );
 
