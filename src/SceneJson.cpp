@@ -1318,7 +1318,8 @@ namespace {
             s_Child->GetID(s_ChildRef);
 
             if (s_ChildRef) {
-                if (const auto s_Prim = FindPrimResourceIndex(s_ChildRef); s_Prim.val >= 0) {
+                // Hidden ones are no part of how the character looks, such as the shapes of 47's effects.
+                if (const auto s_Prim = FindPrimResourceIndex(s_ChildRef); s_Prim.val >= 0 && s_Child->m_bVisible) {
                     p_Meshes.push_back({ s_ChildRef, s_Prim, s_ChildRef, {} });
                 }
 
@@ -1355,21 +1356,21 @@ std::vector<std::string> SceneJson::WriteActorsJson(
 
     const auto s_BlueprintMaterials = FindMaterialsOfBlueprints();
 
-    for (const auto& s_ActorRef : Globals::ActorManager->m_activatedActors) {
-        ZActor* s_Actor = s_ActorRef.m_pInterfaceRef;
-        const ZEntityRef s_Entity = s_ActorRef.m_entityRef;
+    struct Character {
+        ZEntityRef Entity;
+        ZEntityRef Body;
+        std::string Name;
+        ZRepositoryID Outfit;
+        int Charset = 0;
+        int Variation = 0;
+        bool Alive = true;
+    };
 
-        // Actors that are not enabled are the game's spare ones, kept out of the level until a crowd or a spawner
-        // needs them.
-        if (!s_Actor || !s_Entity || !s_Actor->m_bEnabled) {
-            continue;
-        }
-
+    const auto s_WriteCharacter = [&](const Character& p_Character) {
+        const auto& [s_Entity, s_Body, s_Name, s_Outfit, s_Charset, s_Variation, s_Alive] = p_Character;
         std::vector<ActorMesh> s_Meshes;
         std::set<ZEntityImpl*> s_Visited;
         std::map<ZEntityImpl*, MaterialEntities> s_TemplateMaterials;
-        const ZEntityRef s_Body =
-            s_Actor->m_pInventoryHandler ? s_Actor->m_pInventoryHandler->m_rLinkedEntity.m_entityRef : ZEntityRef();
 
         if (s_Body) {
             s_Visited.insert(s_Body.GetEntity());
@@ -1400,11 +1401,11 @@ std::vector<std::string> SceneJson::WriteActorsJson(
         std::ostringstream s_Stream;
         s_Stream << "{";
         WriteEntityIdentity(s_Stream, s_Entity);
-        s_Stream << write_json("actorName") << ":" << write_json(std::string(s_Actor->m_sActorName.c_str())) << ",";
-        s_Stream << write_json("outfit") << ":" << write_json(FormatGuid(s_Actor->m_OutfitRepositoryID)) << ",";
-        s_Stream << write_json("charset") << ":" << s_Actor->m_nOutfitCharset << ",";
-        s_Stream << write_json("variation") << ":" << s_Actor->m_nOutfitVariation << ",";
-        s_Stream << write_json("alive") << ":" << (s_Actor->m_bAlive ? "true" : "false") << ",";
+        s_Stream << write_json("actorName") << ":" << write_json(s_Name) << ",";
+        s_Stream << write_json("outfit") << ":" << write_json(FormatGuid(s_Outfit)) << ",";
+        s_Stream << write_json("charset") << ":" << s_Charset << ",";
+        s_Stream << write_json("variation") << ":" << s_Variation << ",";
+        s_Stream << write_json("alive") << ":" << (s_Alive ? "true" : "false") << ",";
         s_Stream << write_json("transform") << ":";
         WriteWorldMatrix(s_Stream, s_Entity);
         s_Stream << "," << write_json("meshes") << ":[";
@@ -1438,6 +1439,40 @@ std::vector<std::string> SceneJson::WriteActorsJson(
 
         s_Stream << "]}";
         s_Actors.push_back(s_Stream.str());
+    };
+
+    // 47 is no ZActor, but camera sequences have him in them as they do the others.
+    if (const auto s_Player = SDK()->GetLocalPlayer(); s_Player.m_entityRef && s_Player.m_pInterfaceRef) {
+        const auto* s_Hitman = s_Player.m_pInterfaceRef;
+        s_WriteCharacter({
+            .Entity = s_Player.m_entityRef,
+            .Body = s_Hitman->m_pGeomLinkedEntityInterface.m_entityRef,
+            .Name = "Agent 47",
+            .Outfit = s_Hitman->m_rOutfitKit ? s_Hitman->m_rOutfitKit.m_pInterfaceRef->m_sId : ZRepositoryID(),
+            .Charset = s_Hitman->m_nOutfitCharset,
+            .Variation = s_Hitman->m_nOutfitVariation,
+        });
+    }
+
+    for (const auto& s_ActorRef : Globals::ActorManager->m_activatedActors) {
+        ZActor* s_Actor = s_ActorRef.m_pInterfaceRef;
+
+        // Actors that are not enabled are the game's spare ones, kept out of the level until a crowd or a spawner
+        // needs them.
+        if (!s_Actor || !s_ActorRef.m_entityRef || !s_Actor->m_bEnabled) {
+            continue;
+        }
+
+        s_WriteCharacter({
+            .Entity = s_ActorRef.m_entityRef,
+            .Body = s_Actor->m_pInventoryHandler
+                ? s_Actor->m_pInventoryHandler->m_rLinkedEntity.m_entityRef : ZEntityRef(),
+            .Name = s_Actor->m_sActorName.c_str(),
+            .Outfit = s_Actor->m_OutfitRepositoryID,
+            .Charset = s_Actor->m_nOutfitCharset,
+            .Variation = s_Actor->m_nOutfitVariation,
+            .Alive = s_Actor->m_bAlive,
+        });
     }
 
     Logger::Info("[NavKitSDKMod] Found {} actors.", s_Actors.size());
