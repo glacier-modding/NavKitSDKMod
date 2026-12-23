@@ -519,8 +519,11 @@ void NavKitSDKMod::FindZPrimitiveProxyEntityMesh(
     bool p_OnlyCollidableMeshes
 ) {
     std::string s_Id = std::format("{:016x}", p_Node->Entity->GetType()->m_nEntityID);
-    std::string s_PrimHash =
+    const std::string s_TbluHashString =
         std::format("<{:08X}{:08X}>", p_Node->BlueprintFactory.m_IDHigh, p_Node->BlueprintFactory.m_IDLow);
+
+    // Proxies are collision only, so in HITMAN 3 they have no PRIM.
+    std::string s_PrimHash;
 
 #if defined(NAVKIT_GAME_KNT)
     // First Light draws whole walls and pillars with these, from a PRIM of their own.
@@ -547,8 +550,8 @@ void NavKitSDKMod::FindZPrimitiveProxyEntityMesh(
     if (std::string s_AlocHash = GetCollisionHash(p_Node->Entity);
         s_IsWater || !p_OnlyCollidableMeshes || (!s_AlocHash.empty() && s_AlocHash != "null")) {
         Logger::Debug(
-            "[NavKitSDKMod] Found {}. ID: {} TBLU: {} ALOC: {}", s_IsWater ? "water" : "ALOC", s_Id, s_PrimHash,
-            s_AlocHash
+            "[NavKitSDKMod] Found {}. ID: {} TBLU: {} PRIM: {} ALOC: {}", s_IsWater ? "water" : "ALOC", s_Id,
+            s_TbluHashString, s_PrimHash, s_AlocHash
         );
 
         // s_NavKitMeshHashInfos.emplace_back(s_AlocHash, s_PrimHash);
@@ -560,7 +563,8 @@ void NavKitSDKMod::FindZPrimitiveProxyEntityMesh(
         }
         catch (const std::runtime_error&) {
             Logger::Error(
-                "[NavKitSDKMod] Circular reference found! Skipping entity with ID: {} TBLU: {} ALOC: {}", s_Id, s_PrimHash, s_AlocHash
+                "[NavKitSDKMod] Circular reference found! Skipping entity with ID: {} TBLU: {} PRIM: {} ALOC: {}",
+                s_Id, s_TbluHashString, s_PrimHash, s_AlocHash
             );
             return;
         }
