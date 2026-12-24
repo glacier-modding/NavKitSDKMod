@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include <Glacier/ZActor.h>
 #include <Glacier/ZModule.h>
 #include <Glacier/ZRender.h>
 #include <Glacier/ZResource.h>
@@ -116,6 +117,10 @@ namespace {
     // The list of a checkpoint's jump points, which are spread over the part of the mission it starts. The game has only
     // the CRC32 of its name.
     constexpr uint32_t c_CheckPointJumpPointsProperty = 0x9CE02E29;
+
+    // The list of the actors that a mission's target tracker, a ZTargetTrackerEntity, follows for the player: those that
+    // 47 is to kill. The game has only the CRC32 of its name.
+    constexpr uint32_t c_TargetTrackerActorsProperty = 0x534877A8;
 
     std::string WriteVector3Json(const SVector3& p_Value) {
         return std::format(R"({{"x":{},"y":{},"z":{}}})", write_json(p_Value.x), write_json(p_Value.y), write_json(p_Value.z));
@@ -399,6 +404,42 @@ namespace {
             write_json(s_Quat.z), write_json(s_Quat.w)
         );
     }
+}
+
+// The people as HITMAN 3's are sent, with what Absolution knows of them: it has no outfits that HITMAN 3 knows, and
+// their meshes, which are those of the actors' own entities, are among the scene's.
+std::vector<std::string> AbsolutionScene::WriteActors() const {
+    std::unordered_set<ZEntityType**> s_Targets;
+
+    for (const Entity* s_Tracker : FindEntities("ZTargetTrackerEntity")) {
+        const auto* s_Actors = ReadEntityList(s_Tracker->Ref, c_TargetTrackerActorsProperty);
+
+        for (uint32_t i = 0; s_Actors && i < s_Actors->Size(); ++i) {
+            s_Targets.insert((*s_Actors)[i].m_entityRef.m_pEntityTypePtrPtr);
+        }
+    }
+
+    std::vector<std::string> s_Found;
+
+    for (const Entity* s_Entity : FindEntities("ZActor")) {
+        const auto s_Actor = s_Entity->Ref.QueryInterfacePtr<ZActor>();
+        const auto s_Spatial = s_Entity->Ref.QueryInterfacePtr<ZSpatialEntity>();
+
+        if (!s_Actor || !s_Spatial) {
+            continue;
+        }
+
+        const std::string s_Name(s_Actor->m_sActorName.ToCString(), s_Actor->m_sActorName.Length());
+        std::ostringstream s_Stream;
+        s_Stream << "{" << write_json("id") << ":" << write_json(EntityId(*s_Entity)) << "," << write_json("name")
+            << ":" << write_json(s_Entity->Name) << R"(,"actorName":)" << write_json(s_Name) << R"(,"actorType":)"
+            << write_json(static_cast<int32_t>(s_Actor->m_eActorType)) << R"(,"isTarget":)"
+            << write_json(s_Targets.contains(s_Entity->Ref.m_pEntityTypePtrPtr)) << R"(,"transform":)"
+            << WriteMatrixJson(s_Spatial->GetObjectToWorldMatrix()) << R"(,"meshes":[]})";
+        s_Found.push_back(s_Stream.str());
+    }
+
+    return s_Found;
 }
 
 std::vector<std::string> AbsolutionScene::WriteLights() const {
@@ -905,6 +946,7 @@ void AbsolutionScene::Send(
     s_SendList("rooms", WriteRooms());
     s_SendList("roomVolumes", WriteRoomVolumes());
     s_SendList("lights", WriteLights());
+    s_SendList("actors", WriteActors());
 
     const Crowds s_Crowds = WriteCrowds();
     s_SendList("volumeBoxes", s_Crowds.VolumeBoxes);

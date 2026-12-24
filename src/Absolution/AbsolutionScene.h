@@ -84,6 +84,7 @@ private:
     std::vector<const Entity*> FindEntities(const std::string& p_TypeName) const;
     Rooms FindRooms() const;
 
+    std::vector<std::string> WriteActors() const;
     std::vector<std::string> WriteLights() const;
     std::vector<std::string> WriteRooms() const;
     std::vector<std::string> WriteRoomVolumes() const;
