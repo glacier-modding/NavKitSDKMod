@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <Glacier/ZEntity.h>
@@ -41,6 +42,22 @@ public:
         const Entity* Find(ZEntityRef p_Room) const;
         // The room that @p p_Entity is a child of, or a child of a child of, or null when it is in none.
         const Entity* FindAround(ZEntityRef p_Entity) const;
+        // What @p p_Entity is attached to, or else the entity it is a child of in its blueprint.
+        ZEntityRef ParentOf(ZEntityRef p_Entity) const;
+    };
+
+    // The closets, containers for bodies and doors, by the index in m_Entities of each.
+    struct Usables {
+        // Which one a mesh is of. A door's are only those that move with it: its leaves, and what is on them.
+        struct Part {
+            size_t Usable;
+            int Leaf; // 1 or 2 of a door, else 0
+        };
+
+        std::vector<std::string> Json;
+        std::unordered_map<ZEntityType**, Part> Parts;
+
+        const Part* Find(ZEntityRef p_Mesh, const Rooms& p_Rooms) const;
     };
 
     struct Mesh {
@@ -83,10 +100,18 @@ private:
     // The entities of the type @p p_TypeName, each once, though a template's root can be in the tree twice.
     std::vector<const Entity*> FindEntities(const std::string& p_TypeName) const;
     Rooms FindRooms() const;
+    Usables FindUsables(const Rooms& p_Rooms) const;
+    // The indices in @p p_Meshes of those that people have on or with them, such as a holstered gun.
+    std::unordered_set<size_t> FindCarried(const std::vector<Mesh>& p_Meshes, const Rooms& p_Rooms) const;
 
     std::vector<std::string> WriteActors() const;
     std::vector<std::string> WriteExits() const;
     std::vector<std::string> WriteLights() const;
+    std::vector<std::string> WritePostfilters() const;
+    std::vector<std::string> WriteGlobalLights() const;
+    std::vector<std::string> WriteFogBoxes() const;
+    std::vector<std::string> WriteBehaviors() const;
+    std::vector<std::string> WriteSequences() const;
     std::vector<std::string> WriteRooms() const;
     std::vector<std::string> WriteRoomVolumes() const;
     std::vector<std::string> WriteGates() const;
