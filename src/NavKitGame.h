@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <stdexcept>
@@ -34,6 +35,16 @@ public:
     // Starts the loaded mission over, in the part of this index.
     virtual void StartMissionPart(int32_t) {
         throw std::runtime_error("Only Hitman: Absolution loads its missions in parts.");
+    }
+
+    // Shows a view of the scene, for a screenshot, until ResetCameraView: of the actor of this name where the game has
+    // one, and else from the eye to the target, as x, y and z.
+    virtual void ShowCameraView(const std::array<float, 3>&, const std::array<float, 3>&, float, const std::string&) {
+        throw std::runtime_error("Only HITMAN 3 shows views for screenshots.");
+    }
+
+    virtual void ResetCameraView() {
+        throw std::runtime_error("Only HITMAN 3 shows views for screenshots.");
     }
 
     // The functions below run on the server's thread.

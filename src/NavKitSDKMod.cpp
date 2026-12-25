@@ -65,6 +65,9 @@ void NavKitSDKMod::OnEngineInitialized() {
 
 void NavKitSDKMod::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
     ProcessTasks();
+#if defined(NAVKIT_GAME_HM3)
+    m_CameraView.Update();
+#endif
 }
 
 void NavKitSDKMod::QueueTask(std::function<void()> p_Task) {
@@ -120,6 +123,21 @@ std::string NavKitSDKMod::GetHitmanEntityJson() {
 }
 
 #if defined(NAVKIT_GAME_HM3)
+void NavKitSDKMod::ShowCameraView(
+    const std::array<float, 3>& p_Eye, const std::array<float, 3>& p_Target, const float p_FovDegrees,
+    const std::string& p_ActorName
+) {
+    if (p_ActorName.empty() || !m_CameraView.ShowActor(p_ActorName, p_FovDegrees)) {
+        m_CameraView.Show(
+            { p_Eye[0], p_Eye[1], p_Eye[2], 1.f }, { p_Target[0], p_Target[1], p_Target[2], 1.f }, p_FovDegrees
+        );
+    }
+}
+
+void NavKitSDKMod::ResetCameraView() {
+    m_CameraView.Reset();
+}
+
 DEFINE_PLUGIN_DETOUR(NavKitSDKMod, bool, OnLoadScene, ZEntitySceneContext* th, SSceneInitParameters& p_Parameters) {
     std::vector<std::string> s_Bricks;
 
@@ -158,6 +176,10 @@ DEFINE_PLUGIN_DETOUR(NavKitSDKMod, void, OnClearScene, ZEntitySceneContext* th, 
         m_TemplateFactoryMap.clear();
         m_SubEntitySlots.clear();
     }
+
+#if defined(NAVKIT_GAME_HM3)
+    m_CameraView.Forget();
+#endif
 
     m_Server.OnSceneClearing(p_FullyUnloadScene);
 

@@ -47,6 +47,12 @@ set(NAVKITSDKMOD_GLACIER2_SOURCES
     src/SceneJson.h
 )
 
+# The First Light SDK has no free camera.
+set(NAVKITSDKMOD_HM3_SOURCES
+    src/CameraView.cpp
+    src/CameraView.h
+)
+
 set(NAVKITSDKMOD_ABSOLUTION_SOURCES
     src/Absolution/AbsolutionScene.cpp
     src/Absolution/AbsolutionScene.h
@@ -58,6 +64,10 @@ if (NAVKIT_GAME STREQUAL "HMA")
     add_library(NavKitSDKMod SHARED ${NAVKITSDKMOD_COMMON_SOURCES} ${NAVKITSDKMOD_ABSOLUTION_SOURCES})
 else ()
     add_library(NavKitSDKMod SHARED ${NAVKITSDKMOD_COMMON_SOURCES} ${NAVKITSDKMOD_GLACIER2_SOURCES})
+
+    if (NAVKIT_GAME STREQUAL "HM3")
+        target_sources(NavKitSDKMod PRIVATE ${NAVKITSDKMOD_HM3_SOURCES})
+    endif ()
 endif ()
 
 # Let the mod report its version and game to NavKit.

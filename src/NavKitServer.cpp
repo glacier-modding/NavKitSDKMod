@@ -169,6 +169,35 @@ void NavKitServer::OnMessage(WebSocket* p_Socket, std::string_view p_Message) no
             m_Game.StartMissionPart(static_cast<int32_t>(s_Part));
         });
     }
+    else if (s_Type == "showCameraView") {
+        const auto s_ReadPoint = [&s_JsonMsg](const char* p_Key) {
+            simdjson::ondemand::object s_Point = s_JsonMsg[p_Key];
+            return std::array<float, 3> {
+                static_cast<float>(double(s_Point["x"])), static_cast<float>(double(s_Point["y"])),
+                static_cast<float>(double(s_Point["z"]))
+            };
+        };
+
+        const std::array<float, 3> s_Eye = s_ReadPoint("eye");
+        const std::array<float, 3> s_Target = s_ReadPoint("target");
+        const auto s_Fov = static_cast<float>(double(s_JsonMsg["fov"]));
+        std::string s_Actor;
+
+        if (std::string_view s_Name; s_JsonMsg["actor"].get(s_Name) == simdjson::SUCCESS) {
+            s_Actor = s_Name;
+        }
+
+        QueueRequest(s_ClientId, s_MessageId, [this, s_ClientId, s_MessageId, s_Eye, s_Target, s_Fov, s_Actor] {
+            m_Game.ShowCameraView(s_Eye, s_Target, s_Fov, s_Actor);
+            SendCameraView(s_ClientId, s_MessageId);
+        });
+    }
+    else if (s_Type == "resetCameraView") {
+        QueueRequest(s_ClientId, s_MessageId, [this, s_ClientId, s_MessageId] {
+            m_Game.ResetCameraView();
+            SendCameraView(s_ClientId, s_MessageId);
+        });
+    }
     else if (s_Type == "rebuildEntityTree") {
         QueueRequest(s_ClientId, s_MessageId, [this] {
             m_Game.RebuildEntityTree();
@@ -273,6 +302,20 @@ void NavKitServer::SendMissionParts(const std::string& p_ClientId, std::optional
 
     s_Event << write_json("type") << ":" << write_json("missionParts") << "," << s_Parts;
     s_Event << "}";
+
+    SendToClient(p_ClientId, s_Event.str());
+}
+
+void NavKitServer::SendCameraView(const std::string& p_ClientId, std::optional<int64_t> p_MessageId) {
+    std::ostringstream s_Event;
+
+    s_Event << "{";
+
+    if (p_MessageId) {
+        s_Event << write_json("msgId") << ":" << write_json(*p_MessageId) << ",";
+    }
+
+    s_Event << write_json("type") << ":" << write_json("cameraView") << "}";
 
     SendToClient(p_ClientId, s_Event.str());
 }

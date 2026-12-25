@@ -12,6 +12,9 @@
 
 #include "Game.h"
 
+#if defined(NAVKIT_GAME_HM3)
+#include "CameraView.h"
+#endif
 #include "EntityTreeNode.h"
 #include "NavKitGame.h"
 #include "NavKitScene.h"
@@ -40,6 +43,13 @@ public:
     void RebuildEntityTree() override;
     void SendNavKitScene(bool p_OnlyCollidableMeshes, const SendFn& p_Send) override;
     std::string GetHitmanEntityJson() override;
+#if defined(NAVKIT_GAME_HM3)
+    void ShowCameraView(
+        const std::array<float, 3>& p_Eye, const std::array<float, 3>& p_Target, float p_FovDegrees,
+        const std::string& p_ActorName
+    ) override;
+    void ResetCameraView() override;
+#endif
 
     bool HasEntityTree();
     std::string GetEntityName(ZEntityRef p_Entity, bool p_WithID = true);
@@ -112,6 +122,10 @@ private:
 private:
     std::mutex m_TaskQueueMutex;
     std::vector<std::function<void()>> m_TaskQueue;
+
+#if defined(NAVKIT_GAME_HM3)
+    CameraView m_CameraView;
+#endif
 
     std::shared_mutex m_EntityTreeMutex;
     std::shared_ptr<EntityTreeNode> m_EntityTree;
