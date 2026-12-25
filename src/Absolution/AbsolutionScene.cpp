@@ -442,6 +442,29 @@ std::vector<std::string> AbsolutionScene::WriteActors() const {
     return s_Found;
 }
 
+// Where 47 can leave a contract, which are the ways out of the mission too. Absolution's story missions have no exit of
+// their own, only triggers that end a part of the mission.
+std::vector<std::string> AbsolutionScene::WriteExits() const {
+    std::vector<std::string> s_Found;
+
+    for (const Entity* s_Start : FindEntities("ZContractExitStartEntity")) {
+        // It is in the exit's template, whose root is at the foot of the door or whatever 47 leaves by.
+        const Entity* s_Exit = FindEntity(s_Start->LogicalParent);
+        const auto s_Spatial = s_Exit ? s_Exit->Ref.QueryInterfacePtr<ZSpatialEntity>() : nullptr;
+
+        if (!s_Spatial) {
+            continue;
+        }
+
+        s_Found.push_back(std::format(
+            R"({{"id":{},"name":{},"transform":{}}})", write_json(EntityId(*s_Exit)), write_json(s_Exit->Name),
+            WriteMatrixJson(s_Spatial->GetObjectToWorldMatrix())
+        ));
+    }
+
+    return s_Found;
+}
+
 std::vector<std::string> AbsolutionScene::WriteLights() const {
     std::vector<std::string> s_Lights;
 
@@ -947,6 +970,7 @@ void AbsolutionScene::Send(
     s_SendList("roomVolumes", WriteRoomVolumes());
     s_SendList("lights", WriteLights());
     s_SendList("actors", WriteActors());
+    s_SendList("exits", WriteExits());
 
     const Crowds s_Crowds = WriteCrowds();
     s_SendList("volumeBoxes", s_Crowds.VolumeBoxes);

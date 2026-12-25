@@ -85,6 +85,7 @@ private:
     Rooms FindRooms() const;
 
     std::vector<std::string> WriteActors() const;
+    std::vector<std::string> WriteExits() const;
     std::vector<std::string> WriteLights() const;
     std::vector<std::string> WriteRooms() const;
     std::vector<std::string> WriteRoomVolumes() const;
