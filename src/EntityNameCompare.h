@@ -7,7 +7,7 @@ struct EntityNameCompare {
     struct Parsed {
         std::string m_Base;
         bool m_HasNumber = false;
-        int m_Number = 0;
+        std::string m_Number;
     };
 
     static std::string StripSuffix(const std::string& p_String) {
@@ -29,7 +29,12 @@ struct EntityNameCompare {
 
         if (s_Position < s_End) {
             s_Parsed.m_Base = s_Name.substr(0, s_Position);
-            s_Parsed.m_Number = std::stoi(s_Name.substr(s_Position));
+            const size_t s_FirstNonZero = s_Name.find_first_not_of('0', s_Position);
+
+            if (s_FirstNonZero != std::string::npos) {
+                s_Parsed.m_Number = s_Name.substr(s_FirstNonZero);
+            }
+
             s_Parsed.m_HasNumber = true;
         }
         else {
@@ -45,6 +50,10 @@ struct EntityNameCompare {
 
         if (s_ParsedA.m_Base == s_ParsedB.m_Base) {
             if (s_ParsedA.m_HasNumber && s_ParsedB.m_HasNumber) {
+                if (s_ParsedA.m_Number.size() != s_ParsedB.m_Number.size()) {
+                    return s_ParsedA.m_Number.size() < s_ParsedB.m_Number.size();
+                }
+
                 return s_ParsedA.m_Number < s_ParsedB.m_Number;
             }
 
